@@ -1,0 +1,1141 @@
+import AppKit
+import XCTest
+@testable import FoldBar
+
+@MainActor
+final class AppInstanceTests: XCTestCase {
+    func testOnlyOneInstanceCanOwnStatusItemsUntilExit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let first = try XCTUnwrap(AppDelegate.acquireInstanceLock(at: url))
+        XCTAssertNil(AppDelegate.acquireInstanceLock(at: url))
+        try first.close()
+        let restarted = try XCTUnwrap(AppDelegate.acquireInstanceLock(at: url))
+        try restarted.close()
+    }
+}
+
+@MainActor
+final class NativeVisibilityTests: XCTestCase {
+    private final class MockRestriction: MenuRestriction {
+        var onActivate: (([String]) -> Void)?
+        var reply: ((Bool) -> Void)?
+        var invalidations = 0
+
+        func activate(_ bundles: [String], completion: @escaping (Bool) -> Void) {
+            reply = completion
+            onActivate?(bundles)
+        }
+
+        func invalidate() { invalidations += 1 }
+    }
+
+    private func app(_ id: String, installed: Bool = true) -> NativeVisibility.App {
+        .init(id: id, pid: 1, url: URL(fileURLWithPath: installed ? "/Applications/Test.app" : "/tmp/Test.app"))
+    }
+
+    func testMissingAccessExplainsWhereToGrantOnlyAfterUserAction() {
+        var prompts = 0
+        XCTAssertNotNil(NativeVisibility.accessError(trusted: false))
+        XCTAssertNil(NativeVisibility.accessError(trusted: true) { prompts += 1 })
+        XCTAssertEqual(prompts, 0)
+        let message = NativeVisibility.accessError(trusted: false) { prompts += 1 }
+        XCTAssertEqual(prompts, 1)
+        XCTAssertTrue(message?.contains("设备控制和数据访问") == true)
+    }
+
+    func testPermissionRequestOpensPrivacyPaneEvenWithoutSystemPrompt() {
+        var actions: [String] = []
+        let opened = NativeVisibility.requestAccess(prompt: { options in
+            XCTAssertEqual((options as NSDictionary)["AXTrustedCheckOptionPrompt"] as? Bool, true)
+            actions.append("prompt")
+            return false
+        }, open: { url in
+            actions.append(url.absoluteString)
+            return true
+        })
+        XCTAssertTrue(opened)
+        XCTAssertEqual(actions, ["prompt", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"])
+    }
+
+    func testPermissionRequestReportsWhenSystemSettingsCannotOpen() {
+        XCTAssertFalse(NativeVisibility.requestAccess(prompt: { _ in false }, open: { _ in false }))
+    }
+
+    func testOnlySystemApplicationsDirectoryQualifies() {
+        XCTAssertTrue(NativeVisibility.isInstalled(URL(fileURLWithPath: "/Applications/Test/FoldBar.app")))
+        for path in ["/tmp/FoldBar.app", "/Users/me/Applications/FoldBar.app", "/Applications-old/FoldBar.app"] {
+            XCTAssertFalse(NativeVisibility.isInstalled(URL(fileURLWithPath: path)))
+        }
+    }
+
+    func testOnlyAppsEntirelyLeftOfArrowAreRemoved() {
+        let result = NativeVisibility.plan([
+            (app("left"), [10, 20]), (app("right"), [150]), (app("split"), [50, 120]),
+            (app("unknown"), nil), (app("own"), [15]), (app("com.apple.controlcenter"), [12]),
+            (app("duplicate"), [40]), (app("duplicate"), [140])
+        ], boundary: 100, ownID: "own")
+        XCTAssertEqual(result, .allow(["com.apple.controlcenter", "duplicate", "own", "right", "split", "unknown"]))
+    }
+
+    func testEmptyGroupDoesNotApplySystemRestriction() {
+        let plan = NativeVisibility.plan([(app("right"), [110]), (app("busy"), nil)], boundary: 100, ownID: "own")
+        XCTAssertEqual(plan, .empty)
+    }
+
+    func testScanSkipsAppleQueriesAndRetainsAllResultsAcrossBatches() async {
+        let apps = (0..<25).map { app("app-\($0)") } + [app("com.apple.controlcenter")]
+        let snapshot = await NativeVisibility.scanPositions(apps) { _ in [15] }
+        XCTAssertEqual(snapshot.count, apps.count)
+        XCTAssertEqual(snapshot.filter { $0.1 == nil }.map { $0.0.id }, ["com.apple.controlcenter"])
+        XCTAssertEqual(NativeVisibility.plan(snapshot, boundary: 50, ownID: "own"),
+                       .allow(["com.apple.controlcenter", "own"]))
+    }
+
+    func testUnkeepableRightSideAppForcesFallback() {
+        let plan = NativeVisibility.plan([
+            (app("left"), [20]), (app("outside", installed: false), [110])
+        ], boundary: 100, ownID: "own")
+        XCTAssertEqual(plan, .fallback)
+    }
+
+    func testSuccessfulRestrictionIsReleasedOnceOnExpand() async {
+        let engine = NativeVisibility()
+        let session = MockRestriction()
+        let plan: NativeVisibility.Plan = await withCheckedContinuation { continuation in
+            session.onActivate = { [weak session] ids in
+                XCTAssertEqual(ids, ["own"])
+                session?.reply?(true)
+            }
+            engine.begin(with: session, read: { .allow(["own"]) }) { continuation.resume(returning: $0) }
+        }
+        XCTAssertEqual(plan, .allow(["own"]))
+        XCTAssertEqual(session.invalidations, 0)
+        engine.expand()
+        engine.expand()
+        XCTAssertEqual(session.invalidations, 1)
+    }
+
+    func testRefusalReleasesSessionAndRequestsFallback() async {
+        let engine = NativeVisibility()
+        let session = MockRestriction()
+        let plan: NativeVisibility.Plan = await withCheckedContinuation { continuation in
+            session.onActivate = { [weak session] _ in session?.reply?(false) }
+            engine.begin(with: session, read: { .allow(["own"]) }) { continuation.resume(returning: $0) }
+        }
+        XCTAssertEqual(plan, .fallback)
+        XCTAssertEqual(session.invalidations, 1)
+    }
+
+    func testImmediateExpansionSkipsQueuedMenuBarScan() async {
+        let engine = NativeVisibility()
+        let session = MockRestriction()
+        engine.begin(with: session, read: {
+            XCTFail("Cancelled scans should not query applications")
+            return .empty
+        }) { _ in XCTFail("Cancelled scans should not finish a collapse") }
+        engine.expand()
+        await Task.yield()
+        XCTAssertEqual(session.invalidations, 1)
+    }
+
+    func testLateCallbackAfterExpansionCannotCollapseAgain() async {
+        let engine = NativeVisibility()
+        let session = MockRestriction()
+        await withCheckedContinuation { continuation in
+            session.onActivate = { _ in continuation.resume() }
+            engine.begin(with: session, read: { .allow(["own"]) }) { _ in XCTFail("Stale activation") }
+        }
+        engine.expand()
+        session.reply?(true)
+        XCTAssertEqual(session.invalidations, 1)
+    }
+}
+
+@MainActor
+final class SettingsStoreTests: XCTestCase {
+    func testDefaults() {
+        withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            XCTAssertTrue(settings.autoCollapseEnabled)
+            XCTAssertEqual(settings.autoCollapseSeconds, 5)
+            XCTAssertEqual(settings.arrowStyle, .single)
+            XCTAssertTrue(settings.showExpandedDivider)
+            XCTAssertFalse(settings.nativeHidingEnabled)
+            XCTAssertTrue(settings.savedSystemIconStates.isEmpty)
+        }
+    }
+
+    func testPersistsAllSettingsAcrossStoreInstances() {
+        withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            settings.autoCollapseEnabled = false
+            settings.autoCollapseSeconds = 12
+            settings.arrowStyle = .double
+            settings.showExpandedDivider = false
+            settings.nativeHidingEnabled = true
+            settings.savedSystemIconStates = ["WiFi": 18, "Battery": 9]
+
+            let reopened = SettingsStore(defaults: defaults)
+            XCTAssertFalse(reopened.autoCollapseEnabled)
+            XCTAssertEqual(reopened.autoCollapseSeconds, 12)
+            XCTAssertEqual(reopened.arrowStyle, .double)
+            XCTAssertFalse(reopened.showExpandedDivider)
+            XCTAssertTrue(reopened.nativeHidingEnabled)
+            XCTAssertEqual(reopened.savedSystemIconStates, ["WiFi": 18, "Battery": 9])
+        }
+    }
+
+    func testClampsCountdownOnWriteAndRead() {
+        withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            settings.autoCollapseSeconds = 0
+            XCTAssertEqual(defaults.double(forKey: "autoCollapseSeconds"), 2)
+            settings.autoCollapseSeconds = 50
+            XCTAssertEqual(defaults.double(forKey: "autoCollapseSeconds"), 30)
+            defaults.set(-100, forKey: "autoCollapseSeconds")
+            XCTAssertEqual(settings.autoCollapseSeconds, 2)
+            defaults.set(100, forKey: "autoCollapseSeconds")
+            XCTAssertEqual(settings.autoCollapseSeconds, 30)
+            settings.autoCollapseSeconds = .nan
+            XCTAssertEqual(settings.autoCollapseSeconds, 5)
+        }
+    }
+
+    func testLiveSettingsRedrawOnlyWhenAppearanceChanges() {
+        withDefaults { defaults in
+            let store = SettingsStore(defaults: defaults)
+            store.nativeHidingEnabled = true
+            XCTAssertFalse(store.apply(autoCollapse: false, seconds: 12, arrow: "single", divider: true))
+            XCTAssertFalse(store.autoCollapseEnabled)
+            XCTAssertEqual(store.autoCollapseSeconds, 12)
+            XCTAssertTrue(store.apply(autoCollapse: false, seconds: 12, arrow: "double", divider: true))
+            XCTAssertTrue(store.apply(autoCollapse: false, seconds: 12, arrow: "double", divider: false))
+            XCTAssertFalse(store.apply(autoCollapse: false, seconds: 12, arrow: "double", divider: false))
+            XCTAssertEqual(store.arrowStyle, .double)
+            XCTAssertFalse(store.showExpandedDivider)
+            XCTAssertTrue(store.nativeHidingEnabled)
+        }
+    }
+
+    func testUnknownArrowValueFallsBackToSingle() {
+        withDefaults { defaults in
+            defaults.set("unknown", forKey: "arrowStyle")
+            XCTAssertEqual(SettingsStore(defaults: defaults).arrowStyle, .single)
+        }
+    }
+}
+
+@MainActor
+final class AutoCollapseSchedulerTests: XCTestCase {
+    func testSchedulesAtRequestedDelayAndRunsOnce() {
+        var scheduled: [(Double, DispatchWorkItem)] = []
+        let scheduler = AutoCollapseScheduler { scheduled.append(($0, $1)) }
+        var calls = 0
+
+        scheduler.schedule(after: 7) { calls += 1 }
+        XCTAssertEqual(scheduled.map { $0.0 }, [7])
+        XCTAssertEqual(calls, 0)
+
+        scheduled[0].1.perform()
+        scheduled[0].1.perform()
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testCancelPreventsPendingAction() {
+        var work: DispatchWorkItem?
+        let scheduler = AutoCollapseScheduler { _, item in work = item }
+        scheduler.schedule(after: 5) { XCTFail("Cancelled action ran") }
+        scheduler.cancel()
+        XCTAssertEqual(work?.isCancelled, true)
+        work?.perform()
+        scheduler.cancel()
+    }
+
+    func testRescheduleCancelsPreviousActionAndKeepsLatest() {
+        var scheduled: [DispatchWorkItem] = []
+        let scheduler = AutoCollapseScheduler { _, item in scheduled.append(item) }
+        var calls: [Int] = []
+
+        scheduler.schedule(after: 5) { calls.append(1) }
+        scheduler.schedule(after: 2) { calls.append(2) }
+        XCTAssertTrue(scheduled[0].isCancelled)
+        scheduled.forEach { $0.perform() }
+        XCTAssertEqual(calls, [2])
+    }
+
+    func testActionCanScheduleTheNextAction() {
+        var scheduled: [DispatchWorkItem] = []
+        let scheduler = AutoCollapseScheduler { _, item in scheduled.append(item) }
+        var calls: [Int] = []
+
+        scheduler.schedule(after: 5) {
+            calls.append(1)
+            scheduler.schedule(after: 2) { calls.append(2) }
+        }
+        scheduled[0].perform()
+        XCTAssertEqual(scheduled.count, 2)
+        scheduled[1].perform()
+        XCTAssertEqual(calls, [1, 2])
+    }
+}
+
+@MainActor
+final class SpacerFitterTests: XCTestCase {
+    private let toggleFrame = CGRect(x: 200, y: 0, width: 24, height: 24)
+
+    func testCompactItemsAreAssignedByPositionInEveryLaunchOrder() {
+        let left = CGRect(x: 1590, y: 1300, width: 26, height: 34)
+        let middle = CGRect(x: 1616, y: 1300, width: 16, height: 34)
+        let right = CGRect(x: 1632, y: 1300, width: 38, height: 34)
+        for frames in [[left, middle, right], [middle, left, right], [right, left, middle],
+                       [left, right, middle], [middle, right, left], [right, middle, left]] {
+            let order = StatusBarController.compactItemOrder(frames)
+            XCTAssertEqual(order?.map { frames[$0] }, [left, middle, right])
+        }
+    }
+
+    func testCompactItemsWaitForDistinctSettledFrames() {
+        let left = CGRect(x: 100, y: 0, width: 26, height: 34)
+        XCTAssertNil(StatusBarController.compactItemOrder([left, .zero, toggleFrame]))
+        XCTAssertNil(StatusBarController.compactItemOrder([left, left, toggleFrame]))
+        XCTAssertNil(StatusBarController.compactItemOrder([left, left.offsetBy(dx: 10, dy: 0), toggleFrame]))
+    }
+
+    func testRapidReversalsWriteOnlyFinalWidthsWithoutIntermediatePositions() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        let fitted = try XCTUnwrap(layout.fitter.fittedLengths)
+        let innerCount = layout.overflow.writes.count
+        let outerCount = layout.spacer.writes.count
+
+        for collapsed in [false, true, false, true] {
+            layout.transition(to: collapsed, fitted: fitted, divider: 10)
+            XCTAssertEqual(layout.overflow.length, collapsed ? fitted.overflow : 0)
+            XCTAssertEqual(layout.spacer.length, collapsed ? fitted.spacer : 10)
+        }
+        XCTAssertEqual(Array(layout.overflow.writes.dropFirst(innerCount)), [0, fitted.overflow, 0, fitted.overflow])
+        XCTAssertEqual(Array(layout.spacer.writes.dropFirst(outerCount)), [10, fitted.spacer, 10, fitted.spacer])
+        XCTAssertTrue(layout.pending.isEmpty)
+    }
+
+    func testSingleSpacerSwitchesDirectlyWithOrWithoutDivider() throws {
+        for divider: CGFloat in [0, 10] {
+            let layout = FitHarness(limit: 480)
+            layout.fit()
+            layout.runPending()
+            let fitted = try XCTUnwrap(layout.fitter.fittedLengths)
+            XCTAssertEqual(fitted.spacer, 0)
+            let innerCount = layout.overflow.writes.count
+            let outerCount = layout.spacer.writes.count
+
+            layout.transition(to: false, fitted: fitted, divider: divider)
+            layout.transition(to: true, fitted: fitted, divider: divider)
+            layout.validateRestoredLengths()
+            layout.runPending()
+            XCTAssertEqual(Array(layout.overflow.writes.dropFirst(innerCount)), [0, fitted.overflow])
+            XCTAssertEqual(Array(layout.spacer.writes.dropFirst(outerCount)), divider == 0 ? [] : [divider, 0])
+        }
+    }
+
+    func testFitWaitsForAllThreeItemsEvenWhenToggleIsReady() {
+        let layout = FitHarness(limit: 1527)
+        layout.ready = false
+        layout.fit()
+        XCTAssertEqual(layout.delays, [0.25])
+        XCTAssertTrue(layout.overflow.writes.isEmpty)
+        XCTAssertTrue(layout.spacer.writes.isEmpty)
+        layout.ready = true
+        layout.runPending()
+        assertFits(layout)
+        XCTAssertEqual(layout.failures, 0)
+    }
+
+    func testMissingItemReportsFailureOnceAndCancellationSuppressesFailure() {
+        let layout = FitHarness(limit: 1527)
+        layout.ready = false
+        layout.fit()
+        layout.fitter.cancel()
+        layout.runPending()
+        XCTAssertEqual(layout.failures, 0)
+        layout.fit()
+        layout.runPending()
+        XCTAssertEqual(layout.failures, 1)
+    }
+
+    func testOuterItemMovingRightDuringSearchReportsFailure() {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runNext()
+        layout.runNext()
+        layout.misplaceOuterItem = true
+        layout.runPending()
+        XCTAssertEqual(layout.spacer.length, 0)
+        XCTAssertEqual(layout.failures, 1)
+    }
+
+    func testAcceptsBoundaryTouchingSpacerAndAlignmentTolerance() {
+        XCTAssertTrue(accepts(CGRect(x: 100, y: 0, width: 100, height: 24)))
+        XCTAssertTrue(accepts(CGRect(x: 100, y: 0, width: 112, height: 24)))
+        XCTAssertTrue(accepts(CGRect(x: 88, y: 0, width: 100, height: 24)))
+    }
+
+    func testRejectsOverflowAndExcessAnchorGap() {
+        XCTAssertFalse(accepts(CGRect(x: 100, y: 0, width: 113, height: 24)))
+        XCTAssertFalse(accepts(CGRect(x: 87, y: 0, width: 100, height: 24)))
+    }
+
+    func testRejectsInvertedEmptyAndUndersizedFrames() {
+        XCTAssertFalse(accepts(CGRect(x: 200, y: 0, width: 8, height: 24), length: 8))
+        XCTAssertFalse(accepts(.zero, length: 0))
+        XCTAssertFalse(SpacerFitter.isAccepted(
+            spacerFrame: CGRect(x: -100, y: 0, width: 100, height: 24), toggleFrame: .zero,
+            requestedLength: 100
+        ))
+        XCTAssertFalse(accepts(CGRect(x: 101, y: 0, width: 99, height: 24)))
+    }
+
+    func testAcceptsAlignmentWithNonzeroAnchorGap() {
+        let spacer = CGRect(x: 84, y: 0, width: 100, height: 24)
+        XCTAssertTrue(accepts(spacer, anchorGap: 16))
+        XCTAssertFalse(accepts(spacer))
+    }
+
+    func testMaximumSingleItemLengthCapsWideDisplay() {
+        XCTAssertEqual(SpacerFitter.maximumSingleItemLength(
+            anchorFrame: CGRect(x: 1750, y: 0, width: 24, height: 24),
+            screenFrame: CGRect(x: 0, y: 0, width: 2368, height: 900), auxiliaryTopRightArea: nil
+        ), 1065)
+    }
+
+    func testMaximumSingleItemLengthUsesRightEdgeOfNotch() {
+        XCTAssertEqual(SpacerFitter.maximumSingleItemLength(
+            anchorFrame: CGRect(x: 1280, y: 875, width: 24, height: 24),
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            auxiliaryTopRightArea: CGRect(x: 800, y: 875, width: 640, height: 25)
+        ), 480)
+    }
+
+    func testMaximumSingleItemLengthFloorsAndClampsOnNegativeCoordinates() {
+        let screen = CGRect(x: -1920, y: -850, width: 1920, height: 1080)
+        XCTAssertEqual(SpacerFitter.maximumSingleItemLength(
+            anchorFrame: CGRect(x: -1250.25, y: 200, width: 24, height: 24),
+            screenFrame: screen, auxiliaryTopRightArea: nil
+        ), 669)
+        XCTAssertEqual(SpacerFitter.maximumSingleItemLength(
+            anchorFrame: CGRect(x: -1930, y: 200, width: 24, height: 24),
+            screenFrame: screen, auxiliaryTopRightArea: nil
+        ), 0)
+    }
+
+    func testRelayFitsWithinFourteenPointsOfWideDisplayLimit() {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+
+        XCTAssertEqual(layout.overflow.length, 1065)
+        XCTAssertGreaterThanOrEqual(layout.spacer.length, 448)
+        assertFits(layout)
+        XCTAssertTrue(layout.delays.allSatisfy { $0 == 0.08 })
+        XCTAssertTrue(layout.overflow.writes.allSatisfy { $0 <= 1065 })
+        XCTAssertTrue(layout.spacer.writes.allSatisfy { $0 <= 609 })
+    }
+
+    func testRelayAcceptsOccludedSecondStageAtMenuBoundary() {
+        let layout = FitHarness(limit: 1527)
+        layout.screenFrame.origin.x = 147
+        layout.fit()
+        layout.runPending()
+
+        XCTAssertEqual(layout.overflow.length, 1065)
+        XCTAssertEqual(layout.spacer.length, 462)
+        XCTAssertTrue(layout.leftmostSpacerIsOccluded)
+    }
+
+    func testRestoredWidthsDoNotRestartSearchWhenTheyStillFit() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        let fitted = try XCTUnwrap(layout.fitter.fittedLengths)
+        XCTAssertEqual(fitted.overflow, layout.overflow.length)
+        XCTAssertEqual(fitted.spacer, layout.spacer.length)
+        let overflowWrites = layout.overflow.writes
+        let spacerWrites = layout.spacer.writes
+
+        layout.validateRestoredLengths()
+        layout.runPending()
+        XCTAssertEqual(layout.overflow.writes, overflowWrites)
+        XCTAssertEqual(layout.spacer.writes, spacerWrites)
+    }
+
+    func testRestoredWidthsAreRecalculatedWhenSpaceShrinks() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        layout.limit = 740
+        layout.validateRestoredLengths()
+        layout.runPending()
+        assertFits(layout)
+        let fitted = try XCTUnwrap(layout.fitter.fittedLengths)
+        XCTAssertEqual(fitted.overflow, layout.overflow.length)
+        XCTAssertEqual(fitted.spacer, 0)
+    }
+
+    func testOnlyOccludedRestoredSpacerCanKeepItsLastVisibleOrigin() {
+        var layout = SpacerFitter.Layout(
+            spacerFrame: CGRect(x: 198, y: 0, width: 390, height: 24),
+            anchorFrame: CGRect(x: 551, y: 0, width: 1081, height: 24),
+            screenFrame: CGRect(x: 0, y: 0, width: 2368, height: 900), auxiliaryTopRightArea: nil
+        )
+        XCTAssertFalse(layout.acceptsRestored(374))
+        layout.isOccluded = true
+        XCTAssertTrue(layout.acceptsRestored(374))
+        XCTAssertFalse(layout.accepts(374))
+        XCTAssertFalse(layout.acceptsRestored(400))
+    }
+
+    func testOccludedOuterSpacerCanKeepItsOriginInsideTheWidenedInnerSpacer() {
+        var layout = SpacerFitter.Layout(
+            spacerFrame: CGRect(x: 1670, y: 0, width: 469, height: 29),
+            anchorFrame: CGRect(x: 631, y: 0, width: 1081, height: 29),
+            screenFrame: CGRect(x: 0, y: 0, width: 2368, height: 900), auxiliaryTopRightArea: nil
+        )
+        XCTAssertFalse(layout.acceptsRestored(453, anchorExpanded: true))
+        layout.isOccluded = true
+        XCTAssertTrue(layout.acceptsRestored(453, anchorExpanded: true))
+        XCTAssertFalse(layout.acceptsRestored(453))
+        XCTAssertFalse(layout.accepts(453))
+        let inverted = SpacerFitter.Layout(
+            spacerFrame: CGRect(x: 1712, y: 0, width: 469, height: 29),
+            anchorFrame: layout.anchorFrame, screenFrame: layout.screenFrame,
+            auxiliaryTopRightArea: nil, isOccluded: true
+        )
+        XCTAssertFalse(inverted.acceptsRestored(453, anchorExpanded: true))
+    }
+
+    func testNotchShortCircuitsSecondStageAndAcceptsOccludedBoundary() {
+        let layout = FitHarness(limit: 480)
+        layout.screenFrame.size.width = 1440
+        layout.toggleFrame.origin.x = 1280
+        layout.auxiliaryTopRightArea = CGRect(x: 800, y: 875, width: 640, height: 25)
+        layout.fit()
+        layout.runPending()
+
+        XCTAssertEqual(layout.overflow.writes, [480])
+        XCTAssertEqual(layout.overflow.frame.minX, 800)
+        XCTAssertTrue(layout.leftmostSpacerIsOccluded)
+        XCTAssertEqual(layout.spacer.length, 0)
+        XCTAssertEqual(layout.spacer.writes, [0])
+        XCTAssertEqual(layout.delays, [0.08, 0.08, 0.08])
+
+        layout.refit()
+        layout.runPending()
+        XCTAssertEqual(layout.overflow.writes, [480])
+        XCTAssertEqual(layout.spacer.writes, [0])
+    }
+
+    func testSearchStopsAfterBoundedProbesWhenNothingFits() {
+        let layout = FitHarness(limit: 0)
+        layout.toggleFrame.origin.x = 30_000
+        layout.screenFrame.size.width = 40_000
+        layout.fit()
+        layout.runPending()
+
+        XCTAssertEqual(layout.overflow.writes.filter { $0 > 0 }.count, 10)
+        XCTAssertEqual(layout.failures, 1)
+        XCTAssertEqual(layout.overflow.length, 0)
+        XCTAssertEqual(layout.spacer.writes, [0])
+    }
+
+    func testCancelDuringFirstStagePreventsFurtherWrites() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runNext()
+        XCTAssertGreaterThan(layout.overflow.length, 0)
+        XCTAssertEqual(layout.spacer.length, 0)
+
+        try assertCancellationStopsWrites(layout)
+    }
+
+    func testCancelDuringSecondStagePreventsFurtherWrites() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runNext()
+        layout.runNext()
+        layout.runNext()
+        XCTAssertGreaterThan(layout.spacer.length, 0)
+
+        try assertCancellationStopsWrites(layout)
+    }
+
+    func testNewFitSupersedesPendingSecondStageProbe() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runNext()
+        layout.runNext()
+        layout.runNext()
+        XCTAssertGreaterThan(layout.spacer.length, 0)
+        let superseded = try XCTUnwrap(layout.pending.first)
+
+        layout.limit = 740
+        layout.fit()
+        let overflowWrites = layout.overflow.writes
+        let spacerWrites = layout.spacer.writes
+        XCTAssertTrue(superseded.isCancelled)
+        superseded.perform()
+        XCTAssertEqual(layout.overflow.writes, overflowWrites)
+        XCTAssertEqual(layout.spacer.writes, spacerWrites)
+        layout.runPending()
+        XCTAssertEqual(layout.spacer.length, 0)
+        assertFits(layout)
+    }
+
+    func testDebouncedRefitRestoresLeftmostSpacerAfterOneRejectedProbe() throws {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        let overflowWrites = layout.overflow.writes
+        let spacerWrites = layout.spacer.writes
+        let length = layout.spacer.length
+        let delayCount = layout.delays.count
+
+        layout.refit()
+        let superseded = try XCTUnwrap(layout.pending.first)
+        layout.refit()
+        XCTAssertTrue(superseded.isCancelled)
+        layout.runPending()
+
+        XCTAssertEqual(Array(layout.delays.dropFirst(delayCount)), [0.15, 0.15, 0.08])
+        XCTAssertEqual(layout.overflow.writes, overflowWrites)
+        XCTAssertEqual(Array(layout.spacer.writes.dropFirst(spacerWrites.count)), [length + 32, length])
+        assertFits(layout)
+    }
+
+    func testRefitProbesOverflowSpacerWhenSecondStageIsZero() {
+        let layout = FitHarness(limit: 740)
+        layout.fit()
+        layout.runPending()
+        let overflow = layout.overflow
+        let spacerWrites = layout.spacer.writes
+        XCTAssertEqual(layout.spacer.length, 0)
+
+        layout.refit()
+        layout.runPending()
+
+        XCTAssertEqual(layout.failures, 0)
+        XCTAssertEqual(Array(layout.overflow.writes.dropFirst(overflow.writes.count)), [
+            overflow.length + 32, overflow.length
+        ])
+        XCTAssertEqual(layout.spacer.writes, spacerWrites)
+        assertFits(layout)
+    }
+
+    func testRefitRunsFullRelayWhenAppMenuShrinksAvailableSpace() {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        let overflowWrites = layout.overflow.writes.count
+        let spacerWrites = layout.spacer.writes.count
+
+        layout.limit = 740
+        layout.refit()
+        layout.runPending()
+
+        XCTAssertEqual(Array(layout.overflow.writes.dropFirst(overflowWrites).prefix(2)), [0, 1065])
+        XCTAssertEqual(layout.spacer.writes.dropFirst(spacerWrites).first, 0)
+        XCTAssertEqual(layout.spacer.length, 0)
+        assertFits(layout)
+    }
+
+    func testRefitRunsFullRelayWhenOnlySecondStageOverflows() {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        let overflowWrites = layout.overflow.writes.count
+        let spacerWrites = layout.spacer.writes.count
+
+        layout.limit = 1400
+        layout.refit()
+        layout.runPending()
+
+        XCTAssertEqual(Array(layout.overflow.writes.dropFirst(overflowWrites)), [0, 1065])
+        XCTAssertEqual(layout.spacer.writes.dropFirst(spacerWrites).first, 0)
+        assertFits(layout)
+    }
+
+    func testRefitRunsFullRelayWhenAppMenuGrowsAvailableSpace() {
+        let layout = FitHarness(limit: 1527)
+        layout.fit()
+        layout.runPending()
+        let overflowWrites = layout.overflow.writes.count
+        let spacerWrites = layout.spacer.writes.count
+        let length = layout.spacer.length
+
+        layout.limit = 1580
+        layout.refit()
+        layout.runPending()
+
+        XCTAssertEqual(Array(layout.overflow.writes.dropFirst(overflowWrites).prefix(2)), [0, 1065])
+        XCTAssertEqual(Array(layout.spacer.writes.dropFirst(spacerWrites).prefix(2)), [length + 32, 0])
+        XCTAssertGreaterThan(layout.spacer.length, length)
+        assertFits(layout)
+    }
+
+    func testColdLaunchRetriesStopAfterFourDelays() {
+        let layout = FitHarness(limit: 1527)
+        layout.toggleFrame = .zero
+        layout.fit()
+        layout.runPending()
+
+        XCTAssertEqual(layout.delays, [0.25, 0.25, 0.25, 0.25])
+        XCTAssertTrue(layout.overflow.writes.isEmpty)
+        XCTAssertEqual(layout.spacer.writes, [0])
+    }
+
+    func testColdLaunchRetriesUntilToggleFrameAppears() {
+        let layout = FitHarness(limit: 1527)
+        let toggleFrame = layout.toggleFrame
+        layout.toggleFrame = .zero
+        layout.fit()
+        XCTAssertEqual(layout.delays, [0.25])
+        XCTAssertTrue(layout.overflow.writes.isEmpty)
+        XCTAssertTrue(layout.spacer.writes.isEmpty)
+
+        layout.toggleFrame = toggleFrame
+        layout.runPending()
+        XCTAssertEqual(layout.delays.dropFirst().first, 0.08)
+        assertFits(layout)
+    }
+
+    private func accepts(_ spacerFrame: CGRect, length: CGFloat = 100, anchorGap: CGFloat = 0) -> Bool {
+        SpacerFitter.isAccepted(
+            spacerFrame: spacerFrame, toggleFrame: toggleFrame, requestedLength: length, anchorGap: anchorGap
+        )
+    }
+
+    private func assertFits(_ layout: FitHarness, file: StaticString = #filePath, line: UInt = #line) {
+        let total = layout.overflow.length + layout.spacer.length
+        XCTAssertLessThanOrEqual(total, layout.limit, file: file, line: line)
+        XCTAssertLessThanOrEqual(layout.limit - total, 14, file: file, line: line)
+    }
+
+    private func assertCancellationStopsWrites(_ layout: FitHarness) throws {
+        let pending = try XCTUnwrap(layout.pending.first)
+        let overflowWrites = layout.overflow.writes
+        let spacerWrites = layout.spacer.writes
+
+        layout.fitter.cancel()
+        XCTAssertTrue(pending.isCancelled)
+        pending.perform()
+        XCTAssertEqual(layout.overflow.writes, overflowWrites)
+        XCTAssertEqual(layout.spacer.writes, spacerWrites)
+        XCTAssertEqual(layout.pending.count, 1)
+    }
+
+    @MainActor
+    private final class FitHarness {
+        struct Item {
+            var length: CGFloat
+            private(set) var frame = CGRect.zero
+            private(set) var writes: [CGFloat] = []
+            private var lastFittingLength: CGFloat = 0
+            private var overflowed = false
+
+            init(length: CGFloat) {
+                self.length = length
+            }
+
+            mutating func setLength(_ length: CGFloat) {
+                guard self.length != length else { return }
+                self.length = length
+                writes.append(length)
+            }
+
+            mutating func settle(anchor: CGRect, limit: CGFloat) {
+                lastFittingLength = min(lastFittingLength, limit)
+                // After rejection, the origin freezes until a known fitting width has settled.
+                overflowed = length > limit || (overflowed && length > lastFittingLength)
+                if !overflowed {
+                    lastFittingLength = length
+                }
+                frame = CGRect(x: anchor.minX - lastFittingLength, y: 0, width: length, height: 24)
+            }
+        }
+
+        var toggleFrame = CGRect(x: 1674, y: 0, width: 24, height: 24)
+        var screenFrame = CGRect(x: 0, y: 0, width: 2368, height: 900)
+        var auxiliaryTopRightArea: CGRect?
+        var limit: CGFloat
+        var ready = true
+        var misplaceOuterItem = false
+        var failures = 0
+        private(set) var overflow = Item(length: 0)
+        private(set) var spacer = Item(length: 10)
+        private(set) var delays: [Double] = []
+        private(set) var pending: [DispatchWorkItem] = []
+
+        lazy var fitter = SpacerFitter { [weak self] delay, work in
+            guard let self else { return }
+            XCTAssertTrue(self.pending.allSatisfy(\.isCancelled))
+            self.delays.append(delay)
+            self.pending.append(work)
+        }
+
+        var leftmostSpacerIsOccluded: Bool {
+            let frame = spacer.length > 0 ? spacer.frame : overflow.frame
+            return frame.minX <= toggleFrame.minX - limit
+        }
+
+        init(limit: CGFloat) {
+            self.limit = limit
+        }
+
+        func fit() {
+            fitter.fit(relay)
+        }
+
+        func refit() {
+            fitter.refit(relay, overflowLength: overflow.length, spacerLength: spacer.length)
+        }
+
+        func validateRestoredLengths() {
+            fitter.validateRestoredLengths(relay)
+        }
+
+        func transition(to collapsed: Bool, fitted: (overflow: CGFloat, spacer: CGFloat), divider: CGFloat) {
+            StatusBarController.applySpacerLengths(relay, collapsed: collapsed, fitted: fitted, divider: divider)
+        }
+
+        func runNext() {
+            guard !pending.isEmpty else { return XCTFail("Expected pending work") }
+            let work = pending.removeFirst()
+            if !work.isCancelled {
+                let systemCap = floor(screenFrame.width * 0.5)
+                overflow.settle(anchor: toggleFrame, limit: min(limit, systemCap))
+                let remaining = max(0, limit - overflow.length)
+                spacer.settle(anchor: overflow.frame, limit: min(remaining, systemCap))
+            }
+            work.perform()
+        }
+
+        func runPending() {
+            for _ in 0..<40 where !pending.isEmpty {
+                runNext()
+            }
+            XCTAssertTrue(pending.isEmpty)
+        }
+
+        private lazy var relay = SpacerFitter.Relay(
+            overflow: SpacerFitter.Stage(
+                readLayout: { [unowned self] in layout(spacer: overflow.frame, anchor: toggleFrame) },
+                setLength: { [unowned self] in overflow.setLength($0) }
+            ),
+            spacer: SpacerFitter.Stage(
+                readLayout: { [unowned self] in
+                    let frame = misplaceOuterItem ? toggleFrame : spacer.frame
+                    return layout(spacer: frame, anchor: overflow.frame)
+                },
+                setLength: { [unowned self] in spacer.setLength($0) }
+            ),
+            prepare: { [unowned self] in ready },
+            onFailure: { [unowned self] in failures += 1 }
+        )
+
+        private func layout(spacer: CGRect, anchor: CGRect) -> SpacerFitter.Layout {
+            SpacerFitter.Layout(
+                spacerFrame: spacer, anchorFrame: anchor, screenFrame: screenFrame,
+                auxiliaryTopRightArea: auxiliaryTopRightArea
+            )
+        }
+    }
+}
+
+final class PanelPositionerTests: XCTestCase {
+    private let size = CGSize(width: 276, height: 300)
+    private let screen = CGRect(x: 0, y: 25, width: 1440, height: 850)
+
+    func testCentersBelowAnchor() {
+        let origin = PanelPositioner.calculateOrigin(
+            anchorRect: CGRect(x: 1000, y: 872, width: 26, height: 24),
+            panelSize: size, visibleFrame: screen
+        )
+        XCTAssertEqual(origin, CGPoint(x: 875, y: 566))
+    }
+
+    func testClampsRightAndTopToVisibleFrame() {
+        let origin = PanelPositioner.calculateOrigin(
+            anchorRect: CGRect(x: 1430, y: 955, width: 26, height: 24),
+            panelSize: size, visibleFrame: screen
+        )
+        XCTAssertEqual(origin, CGPoint(x: 1156, y: 567))
+    }
+
+    func testClampsLeftAndBottomOnDisplayWithNegativeCoordinates() {
+        let visible = CGRect(x: -1920, y: -850, width: 1920, height: 1080)
+        let origin = PanelPositioner.calculateOrigin(
+            anchorRect: CGRect(x: -1910, y: -800, width: 26, height: 24),
+            panelSize: size, visibleFrame: visible
+        )
+        XCTAssertEqual(origin, CGPoint(x: -1912, y: -842))
+    }
+
+    func testHandlesOversizedPanelWithCustomPadding() {
+        let origin = PanelPositioner.calculateOrigin(
+            anchorRect: CGRect(x: 400, y: 880, width: 24, height: 20),
+            panelSize: CGSize(width: 2000, height: 1200), visibleFrame: screen,
+            verticalGap: 13, screenPadding: 12
+        )
+        XCTAssertEqual(origin, CGPoint(x: 12, y: 37))
+    }
+
+    func testCustomGapAdjustsUnclampedPosition() {
+        let origin = PanelPositioner.calculateOrigin(
+            anchorRect: CGRect(x: 400, y: 700, width: 24, height: 20),
+            panelSize: size, visibleFrame: screen, verticalGap: 17
+        )
+        XCTAssertEqual(origin, CGPoint(x: 274, y: 383))
+    }
+}
+
+@MainActor
+final class SettingsPanelControllerTests: XCTestCase {
+    func testPanelStreamPreservesPartialAndConsecutiveCommandsBeforeEOF() async throws {
+        let pipe = Pipe()
+        let expected: [SettingsPanelSession.Message] = [
+            .preferences(autoCollapse: false, seconds: 6, arrow: "double", divider: true),
+            .reset, .native(true), .native(false), .menuBarSettings, .quit
+        ]
+        let data = try expected.reduce(into: Data()) { $0.append(try $1.encodedLine()) }
+        try pipe.fileHandleForWriting.write(contentsOf: data.prefix(4))
+        try pipe.fileHandleForWriting.write(contentsOf: data.dropFirst(4))
+        try pipe.fileHandleForWriting.close()
+        var received: [SettingsPanelSession.Message] = []
+        try await SettingsPanelSession.readMessages(from: pipe.fileHandleForReading) { received.append($0) }
+        XCTAssertEqual(received, expected)
+    }
+
+    func testLoadsEmbeddedContentSizesAndReleasesPanel() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let anchor = CGRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY - 24, width: 24, height: 24)
+        var closeCount = 0
+        let panel = try SettingsPanelController(
+            anchorRect: anchor,
+            settingsChanged: { _, _, _, _ in },
+            resetPositions: {},
+            readSystemIcons: {
+                if #available(macOS 26.0, *) { XCTFail("Modern settings must not read legacy system icon preferences") }
+                return []
+            },
+            setSystemIconsHidden: { _, _ in XCTFail("Showing settings must not write system icons") },
+            openSystemMenuBarSettings: { XCTFail("Showing settings must not open System Settings") },
+            readLaunchAtLogin: { false },
+            setLaunchAtLogin: { _ in XCTFail("Showing settings must not write login items") },
+            quit: { XCTFail("Showing settings must not quit the application") },
+            onClose: { closeCount += 1 }
+        )
+
+        panel.show()
+        XCTAssertEqual(panel.frame.width, 276)
+        XCTAssertGreaterThan(panel.frame.height, 100)
+        if #available(macOS 26.0, *) {
+            XCTAssertTrue(panel.contentView is NSGlassEffectView)
+        } else {
+            XCTAssertTrue(panel.contentView is NSVisualEffectView)
+        }
+
+        panel.cancelOperation(nil)
+        panel.closeAndRelease()
+        XCTAssertNil(panel.contentView)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(closeCount, 1)
+    }
+}
+
+@MainActor
+final class StatusBarIconFactoryTests: XCTestCase {
+    func testIconsAreTemplatesAtTheSpecifiedSizes() {
+        for style in [ArrowIconStyle.single, .double] {
+            for isCollapsed in [true, false] {
+                let image = StatusBarIconFactory.arrowImage(style: style, isCollapsed: isCollapsed)
+                XCTAssertTrue(image.isTemplate)
+                XCTAssertEqual(image.size, CGSize(width: 18, height: 18))
+            }
+        }
+
+        let divider = StatusBarIconFactory.expandedDividerImage()
+        XCTAssertTrue(divider.isTemplate)
+        XCTAssertEqual(divider.size, CGSize(width: 10, height: 18))
+    }
+
+    func testArrowStateReversesDirectionAndDoubleArrowHasMoreInk() throws {
+        let left = try alphaRows(StatusBarIconFactory.arrowImage(style: .single, isCollapsed: true))
+        let right = try alphaRows(StatusBarIconFactory.arrowImage(style: .single, isCollapsed: false))
+        let double = try alphaRows(StatusBarIconFactory.arrowImage(style: .double, isCollapsed: true))
+
+        let center = left.count / 2
+        let leftTip = try XCTUnwrap(left[center].firstIndex { $0 > 0.5 })
+        let rightTip = try XCTUnwrap(right[center].firstIndex { $0 > 0.5 })
+        XCTAssertLessThan(leftTip, rightTip)
+        XCTAssertGreaterThan(double.joined().reduce(0, +), left.joined().reduce(0, +) * 1.5)
+    }
+
+    func testArrowRemainsVisibleAndCenteredDuringFlip() throws {
+        for style in [ArrowIconStyle.single, .double] {
+            let image = StatusBarIconFactory.arrowImage(style: style, collapseProgress: 0.5)
+            XCTAssertTrue(image.isTemplate)
+            let rows = try alphaRows(image)
+            let center = rows[rows.count / 2]
+            XCTAssertTrue(center.contains { $0 > 0.5 })
+            XCTAssertEqual(center, Array(center.reversed()))
+        }
+    }
+
+    func testDividerDrawsAThinTranslucentLine() throws {
+        let rows = try alphaRows(StatusBarIconFactory.expandedDividerImage())
+        let center = rows[rows.count / 2]
+        let ink = center.filter { $0 > 0.1 }
+        XCTAssertEqual(ink.count, 1)
+        XCTAssertLessThan(try XCTUnwrap(ink.first), 0.5)
+    }
+
+    private func alphaRows(_ image: NSImage) throws -> [[CGFloat]] {
+        var rect = CGRect(origin: .zero, size: image.size)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: Int(image.size.width), height: Int(image.size.height),
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let graphics = NSGraphicsContext(cgContext: context, flipped: false)
+        let drawn = try XCTUnwrap(image.cgImage(forProposedRect: &rect, context: graphics, hints: nil))
+        context.draw(drawn, in: rect)
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        return (0..<bitmap.pixelsHigh).map { y in
+            (0..<bitmap.pixelsWide).map { x in bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0 }
+        }
+    }
+}
+
+@MainActor
+final class SystemIconManagerTests: XCTestCase {
+    func testManagedIconsUseControlCenterKeys() {
+        XCTAssertEqual(ManagedSystemIcon.allCases.map(\.rawValue), [
+            "WiFi", "Bluetooth", "Battery", "Sound", "FocusModes", "ScreenMirroring", "Siri"
+        ])
+    }
+
+    func testHideAndRestorePreserveOriginalIntegerValues() throws {
+        try withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            let backend = MockSystemPreferenceBackend(["WiFi": 2, "Battery": 9, "Sound": 18])
+            let manager = SystemIconManager(settings: settings, backend: backend)
+
+            try manager.setAllHidden(true, icons: [.wifi, .battery, .sound])
+            XCTAssertEqual(backend.writes, [["WiFi": 8, "Battery": 8, "Sound": 8]])
+            XCTAssertEqual(backend.reloads, 1)
+            XCTAssertEqual(settings.savedSystemIconStates, ["WiFi": 2, "Battery": 9, "Sound": 18])
+            XCTAssertEqual(manager.hiddenIcons(), [.wifi, .battery, .sound])
+
+            try manager.setAllHidden(false, icons: [.wifi, .battery, .sound])
+            XCTAssertEqual(backend.values, ["WiFi": 2, "Battery": 9, "Sound": 18])
+            XCTAssertEqual(backend.reloads, 2)
+            XCTAssertTrue(manager.hiddenIcons().isEmpty)
+        }
+    }
+
+    func testRepeatedHideKeepsOriginalAndDoesNotReload() throws {
+        try withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            let backend = MockSystemPreferenceBackend(["Bluetooth": 2])
+            let manager = SystemIconManager(settings: settings, backend: backend)
+
+            try manager.setHidden(true, for: .bluetooth)
+            try manager.setHidden(true, for: .bluetooth)
+            XCTAssertEqual(backend.reloads, 1)
+            XCTAssertEqual(settings.savedSystemIconStates, ["Bluetooth": 2])
+            try manager.setHidden(false, for: .bluetooth)
+            XCTAssertEqual(backend.values["Bluetooth"], 2)
+        }
+    }
+
+    func testMissingAndPreviouslyHiddenIconsUseVisibleFallback() throws {
+        try withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            let backend = MockSystemPreferenceBackend(["Siri": 8, "Sound": 18])
+            let manager = SystemIconManager(settings: settings, backend: backend)
+            try manager.setHidden(true, for: .focusModes)
+            try manager.setAllHidden(false, icons: [.focusModes, .siri, .sound])
+            XCTAssertEqual(backend.values, ["FocusModes": 18, "Siri": 18, "Sound": 18])
+            XCTAssertEqual(backend.reloads, 2)
+        }
+    }
+
+    func testEmptyDuplicateAndVisibleRequestsDoNotWriteUnnecessarily() throws {
+        try withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            let backend = MockSystemPreferenceBackend(["ScreenMirroring": 2])
+            let manager = SystemIconManager(settings: settings, backend: backend)
+            try manager.setAllHidden(true, icons: [])
+            try manager.setHidden(false, for: .screenMirroring)
+            XCTAssertTrue(backend.writes.isEmpty)
+            XCTAssertEqual(backend.reloads, 0)
+            try manager.setAllHidden(true, icons: [.screenMirroring, .screenMirroring])
+            XCTAssertEqual(backend.writes, [["ScreenMirroring": 8]])
+            XCTAssertEqual(backend.reloads, 1)
+        }
+    }
+
+    func testFailedWritePreservesRestoreValueAndSkipsReload() throws {
+        try withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            let backend = MockSystemPreferenceBackend(["WiFi": 2])
+            let manager = SystemIconManager(settings: settings, backend: backend)
+            backend.shouldFail = true
+
+            XCTAssertThrowsError(try manager.setHidden(true, for: .wifi))
+            XCTAssertEqual(settings.savedSystemIconStates["WiFi"], 2)
+            XCTAssertEqual(backend.values["WiFi"], 2)
+            XCTAssertEqual(backend.reloads, 0)
+
+            backend.shouldFail = false
+            try manager.setHidden(true, for: .wifi)
+            try manager.setHidden(false, for: .wifi)
+            XCTAssertEqual(backend.values["WiFi"], 2)
+            XCTAssertEqual(backend.reloads, 2)
+        }
+    }
+}
+
+@MainActor
+private final class MockSystemPreferenceBackend: SystemPreferenceBackend {
+    private(set) var values: [String: Int]
+    private(set) var writes: [[String: Int]] = []
+    private(set) var reloads = 0
+    var shouldFail = false
+
+    init(_ values: [String: Int]) {
+        self.values = values
+    }
+
+    func readValues(for keys: [String]) -> [String: Int] {
+        values.filter { keys.contains($0.key) }
+    }
+
+    func writeValues(_ values: [String: Int]) throws {
+        if shouldFail { throw CocoaError(.fileWriteUnknown) }
+        writes.append(values)
+        self.values.merge(values) { _, new in new }
+    }
+
+    func reloadControlCenter() {
+        reloads += 1
+    }
+}
+
+@MainActor
+private func withDefaults(_ body: (UserDefaults) throws -> Void) rethrows {
+    let suiteName = "com.foldbar.tests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    try body(defaults)
+}

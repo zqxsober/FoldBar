@@ -1,0 +1,70 @@
+name: FoldBar
+options:
+  deploymentTarget:
+    macOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    ENABLE_APP_SANDBOX: NO
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_HARDENED_RUNTIME: YES
+    # Let Xcode check for intents without requiring an unused AppIntents framework dependency.
+    LM_FORCE_LINK_GENERATION: YES
+  configs:
+    Release:
+      SWIFT_COMPILATION_MODE: wholemodule
+      SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+      DEPLOYMENT_POSTPROCESSING: YES
+      STRIP_INSTALLED_PRODUCT: YES
+targets:
+  FoldBar:
+    type: application
+    platform: macOS
+    sources:
+      - FoldBar/App
+      - FoldBar/Core
+      - FoldBar/UI/PanelPositioner.swift
+      - FoldBar/UI/SettingsPanelController.swift
+      - FoldBar/UI/SettingsPanelContent.swift
+      - FoldBar/Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.foldbar.app
+        INFOPLIST_FILE: FoldBar/Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_DEBUG_DYLIB: NO
+        SWIFT_OBJC_BRIDGING_HEADER: FoldBar/Core/FBVisibility.h
+    dependencies:
+      - target: FoldBarSettings
+        embed: true
+        link: false
+        copy:
+          destination: plugins
+  FoldBarSettings:
+    type: bundle
+    platform: macOS
+    sources:
+      - FoldBar/UI/SettingsPanelContent.swift
+      - FoldBar/UI/SettingsView.swift
+      - FoldBar/Core/SettingsStore.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.foldbar.app.settings
+        INFOPLIST_FILE: FoldBar/Resources/Settings-Info.plist
+  FoldBarTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [FoldBarTests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.foldbar.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: FoldBar
+schemes:
+  FoldBar:
+    build:
+      targets:
+        FoldBar: all
+    test:
+      targets: [FoldBarTests]
