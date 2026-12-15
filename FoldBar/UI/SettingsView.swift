@@ -100,7 +100,7 @@ private struct SettingsView: View {
                     }
                 ))
                 .toggleStyle(.switch)
-                Text("按应用隐藏箭头左侧的图标。开启时检查「设备控制和数据访问」权限。使用私有接口，可能影响时钟、录音和摄像头提示。")
+                Text("按应用隐藏箭头左侧的图标。需要辅助功能授权，使用私有接口，可能影响时钟、录音和摄像头提示。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let nativeNotice {
@@ -158,12 +158,14 @@ private struct SettingsView: View {
                 .accessibilityHidden(true)
             Text(verbatim: "FoldBar")
                 .font(.headline)
-            Text(verbatim: "v1.0")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(.primary.opacity(0.08), in: Capsule())
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text(verbatim: "v\(version)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.primary.opacity(0.08), in: Capsule())
+            }
         }
     }
 

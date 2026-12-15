@@ -1,5 +1,44 @@
 import AppKit
 
+// Login items can publish their icons after FoldBar's first scan. Coalesce changes
+// into one final attempt, even if applications keep launching indefinitely.
+@MainActor
+final class NativeStartupRetry: NSObject {
+    private let scheduler: AutoCollapseScheduler
+    private let delay: TimeInterval
+    private let deadline = ProcessInfo.processInfo.systemUptime + 30
+    private var retry: (@MainActor () -> Void)?
+    private var applications: NSKeyValueObservation?
+
+    init(scheduler: AutoCollapseScheduler, delay: TimeInterval, window: NSWindow?,
+         retry: @escaping @MainActor () -> Void) {
+        self.scheduler = scheduler
+        self.delay = delay
+        self.retry = retry
+        super.init()
+        applications = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.layoutChanged() }
+        }
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        layoutChanged()
+    }
+
+    @objc func layoutChanged(_ notification: Notification? = nil) {
+        guard retry != nil else { return }
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { return }
+        scheduler.schedule(after: min(delay, remaining)) { [weak self] in
+            guard let self else { return }
+            let action = self.retry
+            self.retry = nil
+            action?()
+        }
+    }
+}
+
 @MainActor
 final class StatusBarController: NSObject {
     private static let toggleName = "FoldBar.ToggleItem"
@@ -10,6 +49,7 @@ final class StatusBarController: NSObject {
     private let statusBar = NSStatusBar.system
     private let settings = SettingsStore()
     private let scheduler = AutoCollapseScheduler()
+    private var startupRetry: NativeStartupRetry?
     private let spacerFitter = SpacerFitter()
     private var native: NativeVisibility?
     private var nativeNotice: String?
@@ -66,6 +106,7 @@ final class StatusBarController: NSObject {
     }
 
     private func rebuildItems(reset: Bool) {
+        startupRetry = nil
         stopTransition()
         scheduler.cancel()
         native?.expand()
@@ -97,7 +138,7 @@ final class StatusBarController: NSObject {
             isCollapsed = false
             updateArrow()
             if collapseOnLaunch {
-                scheduler.schedule(after: 0.4) { [weak self] in self?.transition(to: true) }
+                scheduler.schedule(after: 0.4) { [weak self] in self?.transition(to: true, atLaunch: true) }
             } else {
                 updateAutoCollapse()
             }
@@ -240,14 +281,15 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func transition(to collapsed: Bool) {
+    private func transition(to collapsed: Bool, atLaunch: Bool = false) {
+        startupRetry = nil
         let reversing = displayLink != nil
         stopTransition()
         spacerFitter.cancel()
         scheduler.cancel()
         isCollapsed = collapsed
         if let native {
-            transitionNative(native, to: collapsed)
+            transitionNative(native, to: collapsed, atLaunch: atLaunch)
             return
         }
         guard let widths = spacerFitter.fittedLengths, !collapsed || reversing || prepareCompactItems(),
@@ -292,11 +334,11 @@ final class StatusBarController: NSObject {
         panel?.closeAndRelease()
         NSApp.activate()
         let alert = NSAlert()
-        alert.messageText = "原生隐藏需要「设备控制和数据访问」权限"
+        alert.messageText = "原生隐藏需要辅助功能授权"
         alert.informativeText = """
-        FoldBar 用这项权限读取菜单栏图标的位置。该权限也允许控制其他应用，请仅在信任 FoldBar 时授权。
+        FoldBar 用这项权限读取菜单栏图标的位置。整机授权允许控制 Mac 和所有 App、访问所有数据。请仅向可信版本授权，也可以继续使用免授权的基础模式。
 
-        在「隐私与安全 → 设备控制和数据访问」中打开 FoldBar。列表里没有时，点「＋」添加 /Applications/FoldBar.app。授权后，请再次开启「原生隐藏」。
+        在「隐私与安全 → \(NativeVisibility.accessPaneName)」中查看 FoldBar。列表里没有时，点「＋」添加 /Applications/FoldBar.app。授权后，请再次开启「原生隐藏」。
         """
         alert.addButton(withTitle: "打开系统设置…")
         alert.addButton(withTitle: "暂不开启").keyEquivalent = "\u{1b}"
@@ -318,17 +360,27 @@ final class StatusBarController: NSObject {
         rebuildItems(reset: false)
     }
 
-    private func transitionNative(_ engine: NativeVisibility, to collapsed: Bool) {
+    private func nativeCollapseMissed(atLaunch: Bool) {
+        isCollapsed = false
+        updateArrow()
+        guard atLaunch, settings.autoCollapseEnabled, panel == nil else { return }
+        startupRetry = NativeStartupRetry(
+            scheduler: scheduler, delay: settings.autoCollapseSeconds, window: toggleItem?.button?.window
+        ) { [weak self] in
+            self?.transition(to: true)
+        }
+    }
+
+    private func transitionNative(_ engine: NativeVisibility, to collapsed: Bool, atLaunch: Bool) {
         nativeNotice = nil
         guard collapsed else {
             engine.expand()
             finishNativeTransition()
             return
         }
-        guard let window = toggleItem?.button?.window, !window.frame.isEmpty,
+        guard let window = toggleItem?.button?.window, window.screen != nil, !window.frame.isEmpty,
               window.occlusionState.contains(.visible) else {
-            isCollapsed = false
-            updateArrow()
+            nativeCollapseMissed(atLaunch: atLaunch)
             return
         }
         engine.collapse(at: window.frame.midX) { [weak self, weak engine] result in
@@ -343,9 +395,9 @@ final class StatusBarController: NSObject {
                     self.switchMode(nativeEnabled: false)
                 }
             case .empty:
-                self.isCollapsed = false
+                self.nativeCollapseMissed(atLaunch: atLaunch)
+                guard self.startupRetry == nil else { return }
                 self.nativeNotice = "未找到可隐藏的应用，请按住 ⌘ 将应用图标拖到箭头左侧。"
-                self.updateArrow()
                 self.toggleItem?.button?.toolTip = self.nativeNotice
             case .fallback:
                 self.nativeNotice = NativeVisibility.availabilityError()
@@ -415,7 +467,12 @@ final class StatusBarController: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if self.native != nil {
-                if screenChanged { self.transition(to: false) }
+                guard screenChanged else { return }
+                if let retry = self.startupRetry {
+                    retry.layoutChanged()
+                } else {
+                    self.transition(to: false)
+                }
                 return
             }
             guard self.isCollapsed, self.displayLink == nil else {
@@ -504,6 +561,7 @@ final class StatusBarController: NSObject {
         }
         guard let window = button.window else { return }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        startupRetry = nil
         scheduler.cancel()
         do {
             panel = try SettingsPanelSession(

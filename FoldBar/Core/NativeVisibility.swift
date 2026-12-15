@@ -38,10 +38,15 @@ final class NativeVisibility {
         return accessError(trusted: AXIsProcessTrusted(), onMissingAccess: onMissingAccess)
     }
 
+    static var accessPaneName: String {
+        if #available(macOS 27.3, *) { return "系统与App保护覆盖" }
+        return "设备控制和数据访问"
+    }
+
     static func accessError(trusted: Bool, onMissingAccess: () -> Void = {}) -> String? {
         guard !trusted else { return nil }
         onMissingAccess()
-        return "请在「隐私与安全 → 设备控制和数据访问」中允许 FoldBar，再重新开启原生隐藏。"
+        return "请在「隐私与安全 → \(accessPaneName)」中允许 FoldBar，再重新开启原生隐藏。"
     }
 
     static func requestAccess(

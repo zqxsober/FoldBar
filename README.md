@@ -4,6 +4,7 @@
 <h1 align="center">FoldBar</h1>
 <p align="center">一键收起 macOS 菜单栏里不常用的图标，想用时再展开。</p>
 <p align="center">macOS 15+　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
+<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.1">下载 v1.0.1 · Apple 芯片与 Intel 通用版</a></p>
 
 ![FoldBar 操作示意。单击箭头收起左侧六个图标，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
 
@@ -11,7 +12,10 @@ FoldBar 常驻菜单栏，不显示 Dock 图标。默认模式无需授权。上
 
 ## 快速开始
 
-用 Xcode 打开 `FoldBar.xcodeproj`，选择 `FoldBar` 和「My Mac」，按 `⌘R` 启动。也可以从命令行[构建与测试](#构建与测试)。
+从 [GitHub Releases](https://github.com/zqxsober/FoldBar/releases/latest) 下载通用版 DMG。升级时先退出旧版，打开镜像，把 FoldBar 拖到「应用程序」，推出镜像后从「应用程序」启动。
+
+> [!IMPORTANT]
+> 安装包使用本地临时签名，未通过 Apple 公证，macOS 可能会阻止首次打开。你也可以审阅源码后用 Xcode 打开 `FoldBar.xcodeproj`，选择 `FoldBar` 和「My Mac」，按 `⌘R` 启动，或从命令行[构建与测试](#构建与测试)。
 
 1. 单击 `<` 展开，按住 `⌘` 拖动图标。把想收起的图标放到分界线左侧，常用图标留在箭头右侧。
 2. 单击 `>` 收起，或等待默认的 5 秒自动折叠。调整位置时可以暂时关闭自动折叠。
@@ -26,11 +30,13 @@ FoldBar 常驻菜单栏，不显示 Dock 图标。默认模式无需授权。上
 基础模式通过占位条折叠图标。macOS 27 可能限制占位条宽度，导致部分图标仍然可见，或额外显示系统的溢出箭头。遇到这种情况，可以尝试默认关闭的「原生隐藏」。该模式以 FoldBar 箭头为界，按应用分组，无需分界线。
 
 1. 退出正在运行的 FoldBar，将 Release 版 `FoldBar.app` 放入 `/Applications` 并从那里启动。Debug、Release 和登录项共用单实例锁，重复启动会保留先启动的进程。
-2. 右键点击 FoldBar 箭头，开启「原生隐藏（实验性）」。未授权时，在 FoldBar 的提示中点击「打开系统设置…」。macOS 27.2.1 的入口为「隐私与安全 → 设备控制和数据访问」。如果列表中没有 FoldBar，点击「＋」添加 `/Applications/FoldBar.app`。允许后回到 FoldBar 再次开启原生隐藏。
+2. 右键点击 FoldBar 箭头，开启「原生隐藏（实验性）」。未授权时，可在提示中点击「打开系统设置…」。在「隐私与安全」中，macOS 27.3 的入口为「系统与App保护覆盖」，27.2.1 的入口为「设备控制和数据访问」。如果列表中没有 FoldBar，可点击「＋」添加 `/Applications/FoldBar.app`。授权后回到 FoldBar 再次开启原生隐藏。
 3. 按住 `⌘` 把要隐藏的第三方应用图标拖到箭头左侧。每次折叠时按应用分组，同一个应用在两侧都有图标时优先保留。展开、关闭原生模式或退出时解除限制。
 
 > [!WARNING]
-> 原生隐藏通过辅助功能读取菜单栏图标位置。这项系统权限也允许控制其他应用，请仅向可信构建授权。该模式动态加载 Apple 私有框架 `MenuBarClientCore`，系统更新可能使其失效。时钟点击、专注模式、录音或摄像头提示可能受到影响，位于 `/Applications` 之外的应用也可能意外隐藏。出现异常时请关闭原生隐藏或退出 FoldBar。
+> 原生隐藏通过辅助功能读取菜单栏图标位置。整机授权允许控制 Mac 和所有 App、访问所有数据，请仅向可信构建授权。该模式动态加载 Apple 私有框架 `MenuBarClientCore`，系统更新可能使其失效。时钟点击、专注模式、录音或摄像头提示可能受到影响，位于 `/Applications` 之外的应用也可能意外隐藏。出现异常时请关闭原生隐藏或退出 FoldBar。
+
+**登录后自动折叠**　从 v1.0.1 起，开启自动折叠后，如果启动时箭头还没就绪或暂时找不到可隐藏图标，FoldBar 会在应用和菜单栏布局稳定后再尝试一次。等待期间沿用设置中的倒计时，最多等待 30 秒。手动点击箭头或打开设置会取消这次重试。
 
 检测到接口失效、权限缺失或无法保留右侧应用时，FoldBar 会退回基础模式。感谢 [Hidden Bar](https://github.com/consolelabs/hidden) 公开分享 [macOS 27 兼容性记录](https://github.com/consolelabs/hidden/blob/develop/docs/macos27-known-limits.md)。
 

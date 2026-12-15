@@ -41,7 +41,10 @@ final class NativeVisibilityTests: XCTestCase {
         XCTAssertEqual(prompts, 0)
         let message = NativeVisibility.accessError(trusted: false) { prompts += 1 }
         XCTAssertEqual(prompts, 1)
-        XCTAssertTrue(message?.contains("设备控制和数据访问") == true)
+        let pane = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        ) ? "系统与App保护覆盖" : "设备控制和数据访问"
+        XCTAssertTrue(message?.contains("隐私与安全 → \(pane)") == true)
     }
 
     func testPermissionRequestOpensPrivacyPaneEvenWithoutSystemPrompt() {
@@ -228,6 +231,36 @@ final class SettingsStoreTests: XCTestCase {
 
 @MainActor
 final class AutoCollapseSchedulerTests: XCTestCase {
+    func testLateLoginItemsAndWindowVisibilityCoalesceIntoOneRetry() {
+        var scheduled: [(Double, DispatchWorkItem)] = []
+        let scheduler = AutoCollapseScheduler { scheduled.append(($0, $1)) }
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        var attempts = 0
+        let retry = NativeStartupRetry(scheduler: scheduler, delay: 5, window: window) { attempts += 1 }
+        retry.layoutChanged()
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        XCTAssertEqual(scheduled.map { $0.0 }, [5, 5, 5])
+        XCTAssertTrue(scheduled.dropLast().allSatisfy { $0.1.isCancelled })
+        scheduled.forEach { $0.1.perform() }
+        retry.layoutChanged()
+        XCTAssertEqual(scheduled.count, 3)
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testUserActionReleasesStartupObservationAndCancelsRetry() {
+        var scheduled: [DispatchWorkItem] = []
+        let scheduler = AutoCollapseScheduler { _, work in scheduled.append(work) }
+        var retry: NativeStartupRetry? = NativeStartupRetry(scheduler: scheduler, delay: 5, window: nil) {
+            XCTFail("A user action superseded the startup retry")
+        }
+        let released = { [weak retry] in retry == nil }
+        retry = nil
+        scheduler.cancel()
+        XCTAssertTrue(released())
+        XCTAssertEqual(scheduled.count, 1)
+        scheduled.forEach { $0.perform() }
+    }
+
     func testSchedulesAtRequestedDelayAndRunsOnce() {
         var scheduled: [(Double, DispatchWorkItem)] = []
         let scheduler = AutoCollapseScheduler { scheduled.append(($0, $1)) }
