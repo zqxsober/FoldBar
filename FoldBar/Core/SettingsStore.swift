@@ -46,7 +46,10 @@ final class SettingsStore {
     }
 
     var nativeHidingEnabled: Bool {
-        get { defaults.bool(forKey: Key.nativeHidingEnabled) }
+        get {
+            defaults.object(forKey: Key.nativeHidingEnabled) as? Bool
+                ?? (ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27)
+        }
         set { defaults.set(newValue, forKey: Key.nativeHidingEnabled) }
     }
 

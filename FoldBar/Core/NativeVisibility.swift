@@ -23,6 +23,9 @@ final class NativeVisibility {
         let url: URL
     }
 
+    private var hiddenOrder: [App] = []
+    private var dragMonitor: Any?
+    private var restore: Task<Void, Never>?
     private var restriction: MenuRestriction?
     private var scan: Task<Void, Never>?
     private var timeout: DispatchWorkItem?
@@ -91,18 +94,39 @@ final class NativeVisibility {
                   url.pathExtension == "app", !app.isTerminated else { return nil }
             return App(id: id, pid: app.processIdentifier, url: url)
         }
-        begin(with: FBVisibility(), read: {
+        begin(with: FBVisibility(), read: { [weak self] in
             let snapshot = await Self.scanPositions(apps, read: Self.positions)
             guard !Task.isCancelled else { return .empty }
-            return Self.plan(snapshot, boundary: boundary, ownID: ownID)
+            let plan = Self.plan(snapshot, boundary: boundary, ownID: ownID)
+            if case .allow(let visible) = plan {
+                let order = Self.orderedHiddenApps(snapshot, visible: Set(visible))
+                await self?.remember(order)
+            }
+            return plan
         }, completion: completion)
     }
 
-    nonisolated static func scanPositions(
-        _ apps: [App], read: @escaping @Sendable (pid_t) -> [CGFloat]?
-    ) async -> [(App, [CGFloat]?)] {
-        await withTaskGroup(of: (App, [CGFloat]?).self) { group in
-            var snapshot: [(App, [CGFloat]?)] = []
+    // AX workers finish in arbitrary order. Only single-icon apps have an unambiguous drag target.
+    nonisolated static func orderedHiddenApps(_ snapshot: [(App, [CGFloat]?)], visible: Set<String>) -> [App] {
+        snapshot.compactMap { app, positions -> (App, CGFloat)? in
+            guard !visible.contains(app.id), let positions, positions.count == 1 else { return nil }
+            return (app, positions[0])
+        }.sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
+    private func remember(_ order: [App]) {
+        guard !Task.isCancelled else { return }
+        // A transient system shuffle must not become the next reference order.
+        if hiddenOrder.map(\.pid).sorted() != order.map(\.pid).sorted() {
+            hiddenOrder = order
+        }
+    }
+
+    nonisolated static func scanPositions<T: Sendable>(
+        _ apps: [App], read: @escaping @Sendable (pid_t) -> [T]?
+    ) async -> [(App, [T]?)] {
+        await withTaskGroup(of: (App, [T]?).self) { group in
+            var snapshot: [(App, [T]?)] = []
             snapshot.reserveCapacity(apps.count)
             // AX calls can block. Keep only a small number of workers and skip Apple processes.
             var pending = 0
@@ -130,7 +154,7 @@ final class NativeVisibility {
     // Position queries and path resolution use only the snapshot, never AppKit objects.
     func begin(with session: MenuRestriction, read: @escaping @Sendable () async -> Plan,
                completion: @escaping @MainActor (Plan) -> Void) {
-        expand()
+        expand(keepingOrder: true)
         restriction = session
         let work = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, self.restriction === session else { return }
@@ -167,7 +191,98 @@ final class NativeVisibility {
         }
     }
 
-    func expand() {
+    // Restore from the right edge inward, re-reading the layout after each move.
+    static func nextMove(current: [pid_t], desired: [pid_t]) -> (source: pid_t, target: pid_t)? {
+        guard current.count == desired.count, Set(current) == Set(desired),
+              let index = current.indices.last(where: { current[$0] != desired[$0] }) else { return nil }
+        return (desired[index], current[index])
+    }
+
+    func showIcons(boundary: @escaping @MainActor () -> CGFloat?) {
+        let order = restriction == nil ? [] : hiddenOrder
+        expand()
+        guard !order.isEmpty else { return }
+        hiddenOrder = order
+        dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
+            guard event.modifierFlags.contains(.command),
+                  event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
+                  let screen = NSScreen.screens.first,
+                  NSEvent.mouseLocation.y >= screen.frame.maxY - NSStatusBar.system.thickness else { return }
+            self?.restore?.cancel()
+            self?.hiddenOrder = []
+        }
+        guard order.count > 1 else { return }
+        restore = Task {
+            var previous: [pid_t] = []
+            let started = ProcessInfo.processInfo.systemUptime
+            for _ in 1..<order.count {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                let snapshot = await Self.scanPositions(order, read: Self.frames)
+                guard !Task.isCancelled, let edge = boundary(),
+                      Self.canRestore(since: started) else { return }
+                var icons: [pid_t: CGRect] = [:]
+                for (app, frames) in snapshot {
+                    guard let frames, frames.count == 1, let frame = frames.first,
+                          frame.maxX <= edge, frame.minX >= 0, frame.minY >= 0,
+                          frame.maxY <= NSStatusBar.system.thickness + 5,
+                          NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier == app.id else { return }
+                    icons[app.pid] = frame
+                }
+                let current = icons.keys.sorted { icons[$0]!.midX < icons[$1]!.midX }
+                guard current != previous,
+                      let move = Self.nextMove(current: current, desired: order.map(\.pid)),
+                      let from = icons[move.source], let to = icons[move.target],
+                      from.maxX <= to.minX, abs(from.midY - to.midY) < 2 else { return }
+                guard Self.hitTest(from, pid: move.source), Self.hitTest(to, pid: move.target),
+                      Self.canRestore(since: started) else { return }
+                previous = current
+                Self.drag(from: from, after: to)
+            }
+        }
+    }
+
+    // Never post a drag to a stale position or an overlay covering the menu bar.
+    private static func hitTest(_ frame: CGRect, pid: pid_t) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var element: AXUIElement?
+        var owner: pid_t = 0
+        var role: CFTypeRef?
+        guard AXUIElementCopyElementAtPosition(system, Float(frame.midX), Float(frame.midY), &element) == .success,
+              let element, AXUIElementGetPid(element, &owner) == .success, owner == pid else { return false }
+        AXUIElementSetMessagingTimeout(element, 0.05)
+        return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success
+            && role as? String == kAXMenuBarItemRole
+    }
+
+    private static func canRestore(since start: TimeInterval) -> Bool {
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        return elapsed < 3 && NSEvent.pressedMouseButtons == 0 && !NSEvent.modifierFlags.contains(.command)
+            && CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDragged) > elapsed
+            && CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved) > elapsed
+    }
+
+    private static func drag(from source: CGRect, after target: CGRect) {
+        let origin = CGPoint(x: source.midX, y: source.midY)
+        let destination = CGPoint(x: target.maxX - 2, y: target.midY)
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                 mouseCursorPosition: origin, mouseButton: .left),
+              let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged,
+                                 mouseCursorPosition: destination, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                               mouseCursorPosition: destination, mouseButton: .left) else { return }
+        for event in [down, drag, up] {
+            event.flags = .maskCommand
+            event.post(tap: .cgSessionEventTap)
+        }
+    }
+
+    func expand(keepingOrder: Bool = false) {
+        if !keepingOrder { hiddenOrder = [] }
+        restore?.cancel()
+        restore = nil
+        if let dragMonitor { NSEvent.removeMonitor(dragMonitor) }
+        dragMonitor = nil
         timeout?.cancel()
         timeout = nil
         scan?.cancel()
@@ -178,6 +293,10 @@ final class NativeVisibility {
     }
 
     nonisolated private static func positions(pid: pid_t) -> [CGFloat]? {
+        frames(pid: pid)?.map(\.midX)
+    }
+
+    nonisolated private static func frames(pid: pid_t) -> [CGRect]? {
         guard !Task.isCancelled else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
@@ -187,7 +306,7 @@ final class NativeVisibility {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &value) == .success,
               let children = value as? [AXUIElement] else { return nil }
-        var result: [CGFloat] = []
+        var result: [CGRect] = []
         for child in children {
             var position: CFTypeRef?
             var size: CFTypeRef?
@@ -201,7 +320,7 @@ final class NativeVisibility {
                   AXValueGetValue(position as! AXValue, .cgPoint, &origin),
                   AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
                   dimensions.width > 0, dimensions.height > 0 else { return nil }
-            result.append(origin.x + dimensions.width / 2)
+            result.append(CGRect(origin: origin, size: dimensions))
         }
         return result
     }

@@ -374,7 +374,11 @@ final class StatusBarController: NSObject {
     private func transitionNative(_ engine: NativeVisibility, to collapsed: Bool, atLaunch: Bool) {
         nativeNotice = nil
         guard collapsed else {
-            engine.expand()
+            engine.showIcons { [weak self] in
+                guard let window = self?.toggleItem?.button?.window,
+                      window.occlusionState.contains(.visible) else { return nil }
+                return window.frame.midX
+            }
             finishNativeTransition()
             return
         }

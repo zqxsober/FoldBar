@@ -60,21 +60,26 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         controller.representedObject = content
         hostingController = controller
 
+        let cornerRadius: CGFloat = 16
+        let material: NSView
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             glass.style = .regular
-            glass.cornerRadius = 16
-            contentView = glass
+            glass.cornerRadius = cornerRadius
+            material = glass
         } else {
             let effect = NSVisualEffectView()
             effect.material = .popover
             effect.blendingMode = .behindWindow
             effect.state = .active
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = 16
-            effect.layer?.masksToBounds = true
-            contentView = effect
+            material = effect
         }
+        // Clip the entire panel, including the hosted content behind the glass.
+        material.wantsLayer = true
+        material.layer?.cornerRadius = cornerRadius
+        material.layer?.cornerCurve = .continuous
+        material.layer?.masksToBounds = true
+        contentView = material
         installMaterialContent(controller.view)
     }
 

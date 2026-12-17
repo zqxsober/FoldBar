@@ -81,6 +81,24 @@ final class NativeVisibilityTests: XCTestCase {
         XCTAssertEqual(result, .allow(["com.apple.controlcenter", "duplicate", "own", "right", "split", "unknown"]))
     }
 
+    func testHiddenOrderUsesDraggedPositionsAndSkipsAmbiguousItems() {
+        let order = NativeVisibility.orderedHiddenApps([
+            (app("a"), [90]), (app("visible"), [120]), (app("multi"), [10, 30]),
+            (app("z"), [20]), (app("busy"), nil)
+        ], visible: ["visible", "busy"])
+        XCTAssertEqual(order.map(\.id), ["z", "a"])
+    }
+
+    func testRestoreWorksFromRightAndStopsForMissingIcons() {
+        let desired: [pid_t] = [3, 1, 2]
+        let move = NativeVisibility.nextMove(current: [2, 1, 3], desired: desired)
+        XCTAssertEqual(move?.source, 2)
+        XCTAssertEqual(move?.target, 3)
+        XCTAssertEqual(NativeVisibility.nextMove(current: [1, 3, 2], desired: desired)?.source, 1)
+        XCTAssertNil(NativeVisibility.nextMove(current: desired, desired: desired))
+        XCTAssertNil(NativeVisibility.nextMove(current: [1, 3], desired: desired))
+    }
+
     func testEmptyGroupDoesNotApplySystemRestriction() {
         let plan = NativeVisibility.plan([(app("right"), [110]), (app("busy"), nil)], boundary: 100, ownID: "own")
         XCTAssertEqual(plan, .empty)
@@ -88,7 +106,7 @@ final class NativeVisibilityTests: XCTestCase {
 
     func testScanSkipsAppleQueriesAndRetainsAllResultsAcrossBatches() async {
         let apps = (0..<25).map { app("app-\($0)") } + [app("com.apple.controlcenter")]
-        let snapshot = await NativeVisibility.scanPositions(apps) { _ in [15] }
+        let snapshot = await NativeVisibility.scanPositions(apps) { _ in [CGFloat(15)] }
         XCTAssertEqual(snapshot.count, apps.count)
         XCTAssertEqual(snapshot.filter { $0.1 == nil }.map { $0.0.id }, ["com.apple.controlcenter"])
         XCTAssertEqual(NativeVisibility.plan(snapshot, boundary: 50, ownID: "own"),
@@ -164,7 +182,7 @@ final class SettingsStoreTests: XCTestCase {
             XCTAssertEqual(settings.autoCollapseSeconds, 5)
             XCTAssertEqual(settings.arrowStyle, .single)
             XCTAssertTrue(settings.showExpandedDivider)
-            XCTAssertFalse(settings.nativeHidingEnabled)
+            XCTAssertEqual(settings.nativeHidingEnabled, ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27)
             XCTAssertTrue(settings.savedSystemIconStates.isEmpty)
         }
     }
@@ -176,7 +194,7 @@ final class SettingsStoreTests: XCTestCase {
             settings.autoCollapseSeconds = 12
             settings.arrowStyle = .double
             settings.showExpandedDivider = false
-            settings.nativeHidingEnabled = true
+            settings.nativeHidingEnabled = false
             settings.savedSystemIconStates = ["WiFi": 18, "Battery": 9]
 
             let reopened = SettingsStore(defaults: defaults)
@@ -184,7 +202,7 @@ final class SettingsStoreTests: XCTestCase {
             XCTAssertEqual(reopened.autoCollapseSeconds, 12)
             XCTAssertEqual(reopened.arrowStyle, .double)
             XCTAssertFalse(reopened.showExpandedDivider)
-            XCTAssertTrue(reopened.nativeHidingEnabled)
+            XCTAssertFalse(reopened.nativeHidingEnabled)
             XCTAssertEqual(reopened.savedSystemIconStates, ["WiFi": 18, "Battery": 9])
         }
     }
