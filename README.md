@@ -6,11 +6,21 @@
 <p align="center">macOS 15+　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
 <p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.2">下载 v1.0.2 · Apple 芯片与 Intel 通用版</a></p>
 
-![FoldBar 操作示意。单击箭头收起左侧六个图标，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
+## macOS 27.3 · 一键收起蓝色访问指示器
 
-FoldBar 常驻菜单栏，不显示 Dock 图标。基础模式无需授权。上图是 5 秒循环操作示意，实际折叠效果取决于 macOS 版本和菜单栏剩余空间。
+菜单栏里多了一个**蓝色图标和数字**？这是 macOS 27.3 的[系统访问指示器](https://www.macworld.com/article/3289705/apple-has-a-handy-new-menu-bar-icon-in-macos-27-3-heres-what-it-does.html)。点开它，可以查看哪些应用正在或最近访问过键盘、鼠标或其他应用。
+
+![macOS 27.3 操作示意。蓝色指示器显示数字 3，展开列表中是微信输入法、ChatGPT 和 ChatGPT Computer Use 的示例访问记录。点击 FoldBar 双箭头后，指示器随左侧图标收起，再次点击后恢复。](docs/foldbar-macos-27-3.gif)
+
+右键点击 FoldBar 箭头，开启[原生隐藏（实验性）](#macos-27-可选原生隐藏)。当指示器在箭头左侧时，单击 `>>` 可将它和左侧图标一起收起，单击 `<<` 再展开查看。
+
+**收起图标不会撤销权限，也不会停止应用访问。** 上图中的访问记录为演示数据，实际显示取决于系统版本和菜单栏布局。
 
 ## 快速开始
+
+FoldBar 常驻菜单栏，不显示 Dock 图标。只想整理普通应用图标时，可以使用无需授权的基础模式。
+
+![FoldBar 基础操作示意。单击箭头收起左侧六个图标，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
 
 从 [GitHub Releases](https://github.com/zqxsober/FoldBar/releases/latest) 下载通用版 DMG。升级时先退出旧版，打开镜像，把 FoldBar 拖到「应用程序」，推出镜像后从「应用程序」启动。
 
