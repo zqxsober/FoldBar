@@ -214,26 +214,22 @@ final class NativeVisibilityTests: XCTestCase {
 
 @MainActor
 final class SettingsStoreTests: XCTestCase {
-    func testUpgradeGuidePreservesPreferenceAndRunsOnce() {
+    func testLaunchGuideIgnoresLegacyDisabledSwitch() {
         withDefaults { defaults in
             let settings = SettingsStore(defaults: defaults)
-            XCTAssertFalse(settings.recordLaunch(version: "1.0.2"))
-            settings.nativeHidingEnabled = true
-            XCTAssertTrue(settings.recordLaunch(version: "1.0.10"))
-            XCTAssertFalse(settings.recordLaunch(version: "1.0.10"))
-            XCTAssertTrue(settings.nativeHidingEnabled)
-            settings.nativeHidingEnabled = false
-            XCTAssertFalse(settings.recordLaunch(version: "1.1.0"))
-            XCTAssertFalse(settings.nativeHidingEnabled)
+            defaults.set(false, forKey: "nativeHidingEnabled")
+            XCTAssertEqual(settings.recordLaunch(version: "1.0.2"), .first)
+            XCTAssertEqual(settings.recordLaunch(version: "1.0.10"), .upgrade)
+            XCTAssertEqual(settings.recordLaunch(version: "1.0.10"), .existing)
         }
     }
 
     func testLegacyNativeOptInWithoutVersionHistory() {
         withDefaults { defaults in
             let settings = SettingsStore(defaults: defaults)
-            settings.nativeHidingEnabled = true
-            XCTAssertTrue(settings.recordLaunch(version: "1.0.3"))
-            XCTAssertFalse(settings.recordLaunch(version: "1.0.3"))
+            defaults.set(true, forKey: "nativeHidingEnabled")
+            XCTAssertEqual(settings.recordLaunch(version: "1.0.3"), .upgrade)
+            XCTAssertEqual(settings.recordLaunch(version: "1.0.3"), .existing)
         }
     }
 
@@ -243,8 +239,6 @@ final class SettingsStoreTests: XCTestCase {
             XCTAssertTrue(settings.autoCollapseEnabled)
             XCTAssertEqual(settings.autoCollapseSeconds, 5)
             XCTAssertEqual(settings.arrowStyle, .single)
-            XCTAssertTrue(settings.showExpandedDivider)
-            XCTAssertEqual(settings.nativeHidingEnabled, ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27)
             XCTAssertTrue(settings.savedSystemIconStates.isEmpty)
         }
     }
@@ -255,16 +249,12 @@ final class SettingsStoreTests: XCTestCase {
             settings.autoCollapseEnabled = false
             settings.autoCollapseSeconds = 12
             settings.arrowStyle = .double
-            settings.showExpandedDivider = false
-            settings.nativeHidingEnabled = false
             settings.savedSystemIconStates = ["WiFi": 18, "Battery": 9]
 
             let reopened = SettingsStore(defaults: defaults)
             XCTAssertFalse(reopened.autoCollapseEnabled)
             XCTAssertEqual(reopened.autoCollapseSeconds, 12)
             XCTAssertEqual(reopened.arrowStyle, .double)
-            XCTAssertFalse(reopened.showExpandedDivider)
-            XCTAssertFalse(reopened.nativeHidingEnabled)
             XCTAssertEqual(reopened.savedSystemIconStates, ["WiFi": 18, "Battery": 9])
         }
     }
@@ -288,16 +278,11 @@ final class SettingsStoreTests: XCTestCase {
     func testLiveSettingsRedrawOnlyWhenAppearanceChanges() {
         withDefaults { defaults in
             let store = SettingsStore(defaults: defaults)
-            store.nativeHidingEnabled = true
-            XCTAssertFalse(store.apply(autoCollapse: false, seconds: 12, arrow: "single", divider: true))
+            XCTAssertFalse(store.apply(autoCollapse: false, seconds: 12, arrow: "single"))
             XCTAssertFalse(store.autoCollapseEnabled)
             XCTAssertEqual(store.autoCollapseSeconds, 12)
-            XCTAssertTrue(store.apply(autoCollapse: false, seconds: 12, arrow: "double", divider: true))
-            XCTAssertTrue(store.apply(autoCollapse: false, seconds: 12, arrow: "double", divider: false))
-            XCTAssertFalse(store.apply(autoCollapse: false, seconds: 12, arrow: "double", divider: false))
+            XCTAssertTrue(store.apply(autoCollapse: false, seconds: 12, arrow: "double"))
             XCTAssertEqual(store.arrowStyle, .double)
-            XCTAssertFalse(store.showExpandedDivider)
-            XCTAssertTrue(store.nativeHidingEnabled)
         }
     }
 
@@ -1032,11 +1017,68 @@ final class PanelPositionerTests: XCTestCase {
 
 @MainActor
 final class SettingsPanelControllerTests: XCTestCase {
+    private func makeSession(onClose: @escaping @MainActor () -> Void) throws -> SettingsPanelSession {
+        let frame = try XCTUnwrap(NSScreen.main).visibleFrame
+        let anchor = CGRect(x: frame.midX, y: frame.maxY - 24, width: 24, height: 24)
+        return SettingsPanelSession(
+            config: .init(anchorRect: anchor, updateAvailable: false, notice: nil, waitingForAccess: false),
+            receive: { _ in XCTFail("Unexpected settings change") }, onClose: onClose
+        )
+    }
+
+    func testLaunchErrorShowsLocalPanelAndClosesOnce() throws {
+        var closed = 0
+        let session = try makeSession { closed += 1 }
+        session.start { _ in throw CocoaError(.executableNotLoadable) }
+        XCTAssertTrue(session.localPanel?.isVisible == true)
+        session.localPanel?.cancelOperation(nil)
+        session.closeAndRelease()
+        XCTAssertNil(session.localPanel)
+        XCTAssertEqual(closed, 1)
+    }
+
+    func testExitBeforeReadyAndTimeoutBothRecover() async throws {
+        for earlyExit in [true, false] {
+            var closed = 0
+            let session = try makeSession { closed += 1 }
+            session.start(timeoutSeconds: earlyExit ? 10 : 0.1) { child in
+                child.executableURL = URL(fileURLWithPath: earlyExit ? "/usr/bin/false" : "/bin/sleep")
+                child.arguments = earlyExit ? [] : ["5"]
+                try child.run()
+            }
+            for _ in 0..<100 where session.localPanel == nil {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(session.localPanel?.isVisible == true)
+            XCTAssertEqual(closed, 0)
+            session.closeAndRelease()
+            XCTAssertEqual(closed, 1)
+        }
+    }
+
+    func testReadyThenEOFAndCancelledStartupDoNotReopen() async throws {
+        for cancel in [false, true] {
+            var closed = 0
+            let session = try makeSession { closed += 1 }
+            session.start(timeoutSeconds: 0.5) { child in
+                child.executableURL = URL(fileURLWithPath: cancel ? "/bin/sleep" : "/bin/echo")
+                child.arguments = cancel ? ["5"] : [String(decoding: try SettingsPanelSession.Message.ready.encodedLine().dropLast(), as: UTF8.self)]
+                try child.run()
+            }
+            if cancel { session.closeAndRelease() }
+            try await Task.sleep(for: .milliseconds(650))
+            XCTAssertEqual(closed, 1)
+            XCTAssertNil(session.localPanel)
+            session.closeAndRelease()
+        }
+    }
+
     func testPanelStreamPreservesPartialAndConsecutiveCommandsBeforeEOF() async throws {
         let pipe = Pipe()
         let expected: [SettingsPanelSession.Message] = [
-            .preferences(autoCollapse: false, seconds: 6, arrow: "double", divider: true),
-            .reset, .checkForUpdates, .native(true), .native(false), .menuBarSettings, .quit
+            .preferences(autoCollapse: false, seconds: 6, arrow: "double"),
+            .requestAccess, .checkForUpdates, .quit
         ]
         let data = try expected.reduce(into: Data()) { $0.append(try $1.encodedLine()) }
         try pipe.fileHandleForWriting.write(contentsOf: data.prefix(4))
@@ -1053,14 +1095,7 @@ final class SettingsPanelControllerTests: XCTestCase {
         var closeCount = 0
         let panel = try SettingsPanelController(
             anchorRect: anchor,
-            settingsChanged: { _, _, _, _ in },
-            resetPositions: {},
-            readSystemIcons: {
-                if #available(macOS 26.0, *) { XCTFail("Modern settings must not read legacy system icon preferences") }
-                return []
-            },
-            setSystemIconsHidden: { _, _ in XCTFail("Showing settings must not write system icons") },
-            openSystemMenuBarSettings: { XCTFail("Showing settings must not open System Settings") },
+            settingsChanged: { _, _, _ in },
             readLaunchAtLogin: { false },
             setLaunchAtLogin: { _ in XCTFail("Showing settings must not write login items") },
             quit: { XCTFail("Showing settings must not quit the application") },

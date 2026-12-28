@@ -33,7 +33,7 @@ final class NativeVisibility {
 
     static func availabilityError(onMissingAccess: () -> Void = {}) -> String? {
         guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 else {
-            return "当前系统不支持原生隐藏。"
+            return "折叠功能目前仅支持 macOS 27。"
         }
         guard isInstalled(Bundle.main.bundleURL) else {
             return "请将 FoldBar 放入 /Applications 并从该目录启动，避免折叠时箭头消失。"

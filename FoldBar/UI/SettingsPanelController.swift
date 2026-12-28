@@ -9,14 +9,11 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
 
     init(
         anchorRect: CGRect,
-        settingsChanged: @escaping @MainActor (Bool, Double, String, Bool) -> Void,
-        resetPositions: @escaping @MainActor () -> Void,
+        settingsChanged: @escaping @MainActor (Bool, Double, String) -> Void,
+        updateAvailable: Bool = false,
         nativeNotice: String? = nil,
         waitingForAccess: Bool = false,
-        setNativeHiding: @escaping @MainActor (Bool) -> String? = { _ in nil },
-        readSystemIcons: @escaping @MainActor () -> [(key: String, title: String, isHidden: Bool)],
-        setSystemIconsHidden: @escaping @MainActor (Bool, String?) throws -> Void,
-        openSystemMenuBarSettings: @escaping @MainActor () -> Void,
+        requestAccess: @escaping @MainActor () -> Void = {},
         readLaunchAtLogin: @escaping @MainActor () -> Bool,
         setLaunchAtLogin: @escaping @MainActor (Bool) throws -> Void,
         checkForUpdates: @escaping @MainActor () -> Void = {},
@@ -52,8 +49,7 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         }
         let controller = type.init(nibName: nil, bundle: nil)
         let content: SettingsPanelContent = (
-            settingsChanged, resetPositions, nativeNotice, waitingForAccess, setNativeHiding,
-            readSystemIcons, setSystemIconsHidden, openSystemMenuBarSettings,
+            settingsChanged, updateAvailable, nativeNotice, waitingForAccess, requestAccess,
             readLaunchAtLogin, setLaunchAtLogin, checkForUpdates, quit, { [weak self] size in
                 // A window frame change must happen outside the SwiftUI layout pass.
                 DispatchQueue.main.async { [weak self] in self?.fitPanel(to: size) }

@@ -73,6 +73,7 @@ final class UpdateChecker {
     private let defaults = UserDefaults.standard
     private let lastCheck = "lastUpdateCheck"
     private let skipped = "skippedUpdateTag"
+    private(set) var updateAvailable = false
     private var checking = false
     private var manual = false
 
@@ -101,6 +102,7 @@ final class UpdateChecker {
                 guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                 else { throw URLError(.cannotParseResponse) }
                 let available = try release.isUpdate(current: current, skipped: manual ? nil : defaults.string(forKey: skipped))
+                updateAvailable = available
                 defaults.set(Date(), forKey: lastCheck)
                 if available {
                     await offer(release, current: current)
@@ -147,6 +149,7 @@ final class UpdateChecker {
                 }
             }
         case .alertThirdButtonReturn:
+            updateAvailable = false
             defaults.set(release.tagName, forKey: skipped)
         default:
             break

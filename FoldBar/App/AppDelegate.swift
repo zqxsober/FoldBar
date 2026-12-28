@@ -12,8 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               NSClassFromString("XCTestCase") == nil else { return }
         if SettingsPanelSession.isPanelProcess {
             do {
-                settingsPanel = try SettingsPanelSession.makePanel()
-                settingsPanel?.show()
+                settingsPanel = try SettingsPanelSession.showChildPanel()
             } catch {
                 NSLog("FoldBar: could not load settings: %@", error.localizedDescription)
                 NSApp.terminate(nil)

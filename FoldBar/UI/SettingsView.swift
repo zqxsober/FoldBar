@@ -20,11 +20,7 @@ private struct SettingsView: View {
     @State private var autoCollapseEnabled: Bool
     @State private var autoCollapseSeconds: Double
     @State private var arrowStyle: ArrowIconStyle
-    @State private var showExpandedDivider: Bool
-    @State private var nativeHidingEnabled: Bool
-    @State private var nativeNotice: String?
-    @State private var systemIcons: [SystemIconRow]
-    @State private var showSystemIcons = false
+    @Environment(\.colorScheme) private var scheme
     @State private var launchAtLogin: Bool
     @State private var errorMessage: String?
 
@@ -34,14 +30,6 @@ private struct SettingsView: View {
         _autoCollapseEnabled = State(initialValue: store.autoCollapseEnabled)
         _autoCollapseSeconds = State(initialValue: store.autoCollapseSeconds)
         _arrowStyle = State(initialValue: store.arrowStyle)
-        _showExpandedDivider = State(initialValue: store.showExpandedDivider)
-        _nativeHidingEnabled = State(initialValue: store.nativeHidingEnabled)
-        _nativeNotice = State(initialValue: content.nativeNotice)
-        if #available(macOS 26.0, *) {
-            _systemIcons = State(initialValue: [])
-        } else {
-            _systemIcons = State(initialValue: content.readSystemIcons().map(SystemIconRow.init))
-        }
         _launchAtLogin = State(initialValue: content.readLaunchAtLogin())
     }
 
@@ -51,113 +39,153 @@ private struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
             .controlSize(.small)
             .onGeometryChange(for: CGSize.self, of: { $0.size }, action: content.contentSizeChanged)
-            .onChange(of: autoCollapseEnabled) { sendSettings() }
-            .onChange(of: autoCollapseSeconds) { sendSettings() }
             .onChange(of: arrowStyle) { sendSettings() }
-            .onChange(of: showExpandedDivider) { sendSettings() }
     }
 
     private func sendSettings() {
-        content.settingsChanged(autoCollapseEnabled, autoCollapseSeconds, arrowStyle.rawValue, showExpandedDivider)
+        content.settingsChanged(autoCollapseEnabled, autoCollapseSeconds, arrowStyle.rawValue)
     }
 
-    private var waitingForAccess: Bool {
-        nativeHidingEnabled && content.waitingForAccess
+    private var cardBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let dark = scheme == .dark
+        return shape
+            .fill(.white.opacity(dark ? 0.13 : 0.88))
+            .overlay {
+                shape.strokeBorder(.primary.opacity(dark ? 0.16 : 0.10), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(dark ? 0.14 : 0.06), radius: 2, y: 1)
+    }
+
+    private func card<Control: View>(_ title: LocalizedStringKey, @ViewBuilder control: () -> Control) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title).font(.system(size: 13, weight: .medium))
+            control().frame(height: 24)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background { cardBackground }
+    }
+
+    private var autoCollapseSettings: some View {
+        let presets = [2, 3, 5, 10, 15, 30]
+        let seconds = Int(autoCollapseSeconds)
+        let selection = Binding<Int>(
+            get: { autoCollapseEnabled ? seconds : 0 },
+            set: { value in
+                autoCollapseEnabled = value != 0
+                if autoCollapseEnabled { autoCollapseSeconds = Double(value) }
+                sendSettings()
+            }
+        )
+        return card("自动折叠") {
+            Menu {
+                Picker("自动折叠", selection: selection) {
+                    Text("永不").tag(0)
+                    Divider()
+                    ForEach(presets, id: \.self) { value in
+                        Text("\(value) 秒").tag(value)
+                    }
+                    if autoCollapseEnabled && !presets.contains(seconds) {
+                        Text("\(seconds) 秒").tag(seconds)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                Divider()
+                Menu("自定义") {
+                    ForEach(2...30, id: \.self) { value in
+                        Button("\(value) 秒") { selection.wrappedValue = value }
+                    }
+                }
+            } label: {
+                Text(autoCollapseEnabled ? "\(seconds) 秒" : "永不")
+                    .monospacedDigit()
+            }
+            .frame(width: 75, alignment: .leading)
+            .accessibilityLabel("自动折叠")
+            .accessibilityValue(autoCollapseEnabled ? "\(seconds) 秒" : "永不")
+        }
     }
 
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            header
-            Divider()
-            Toggle("自动折叠", isOn: $autoCollapseEnabled)
-                .toggleStyle(.switch)
-            if autoCollapseEnabled {
-                HStack(spacing: 8) {
-                    Slider(value: $autoCollapseSeconds, in: 2...30, step: 1)
-                        .accessibilityLabel("自动折叠倒计时")
-                        .accessibilityValue("\(Int(autoCollapseSeconds)) 秒")
-                    Text("\(Int(autoCollapseSeconds)) 秒")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, alignment: .trailing)
-                }
-            }
-
-            Divider()
-            HStack {
-                Text("箭头样式")
-                Spacer()
-                Picker("箭头样式", selection: $arrowStyle) {
-                    Text(verbatim: "<").tag(ArrowIconStyle.single)
-                    Text(verbatim: "<<").tag(ArrowIconStyle.double)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 75)
-            }
-            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 {
-                Toggle("原生隐藏（实验性）", isOn: Binding(
-                    get: { nativeHidingEnabled },
-                    set: { enabled in
-                        nativeNotice = content.setNativeHiding(enabled)
-                        if nativeNotice == nil { nativeHidingEnabled = enabled }
+        VStack(spacing: 7) {
+            header.padding(.bottom, 4)
+            HStack(spacing: 7) {
+                autoCollapseSettings
+                card("箭头样式") {
+                    Picker("箭头样式", selection: $arrowStyle) {
+                        Image(systemName: "chevron.left").accessibilityLabel("单箭头").tag(ArrowIconStyle.single)
+                        Image(systemName: "chevron.left.2").accessibilityLabel("双箭头").tag(ArrowIconStyle.double)
                     }
-                ))
-                .toggleStyle(.switch)
-                Text("按应用隐藏箭头左侧的图标。需要辅助功能授权，使用私有接口，可能影响时钟、录音和摄像头提示。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if waitingForAccess {
-                    HStack {
-                        Text("等待授权 · 当前使用基础模式").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("前往授权") { _ = content.setNativeHiding(true) }
-                    }
-                } else if let nativeNotice {
-                    Text(nativeNotice).font(.caption).foregroundStyle(.orange)
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.regular)
+                    .fixedSize()
+                    .frame(width: 75, alignment: .leading)
                 }
             }
-            if !nativeHidingEnabled || waitingForAccess {
-                Toggle("展开时显示分界线", isOn: $showExpandedDivider)
-                    .toggleStyle(.switch)
-            }
-            Button("重置菜单栏位置", action: content.resetPositions)
-
-            Divider()
-            if #available(macOS 26.0, *) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(nativeHidingEnabled && !waitingForAccess ? "原生隐藏仅按应用分组，系统图标请在系统设置中管理。" : "系统图标（Wi-Fi、蓝牙、电池等）可按住 ⌘ 拖到 FoldBar 左侧一并折叠，或在系统设置中管理。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("打开「菜单栏」系统设置…", action: content.openSystemMenuBarSettings)
-                    Text("控制中心和时钟由 macOS 固定。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                systemIconSettings
-            }
-
-            Divider()
-            Toggle("登录时启动", isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { launchAtLogin },
                 set: { enabled in
                     perform { try content.setLaunchAtLogin(enabled) }
                     launchAtLogin = content.readLaunchAtLogin()
                 }
-            ))
-            .toggleStyle(.switch)
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            )) {
+                Text("登录时启动")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .toggleStyle(.switch)
+            .padding(.horizontal, 12)
+            .frame(height: 46)
+            .background { cardBackground }
 
-            Divider()
-            Button("退出 FoldBar", action: content.quit)
-                .keyboardShortcut("q", modifiers: .command)
+            if content.waitingForAccess {
+                HStack {
+                    Text("折叠已暂停").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("前往授权", action: content.requestAccess)
+                }
+            } else if let notice = content.nativeNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.secondary)
+            }
+            footer.padding(.top, 4)
         }
-        .padding(14)
+        .padding(12)
+        .background(Color.black.opacity(scheme == .light ? 0.065 : 0))
+    }
+
+    private var footer: some View {
+        HStack(spacing: 0) {
+            Button(action: content.checkForUpdates) {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.clockwise")
+                    Text(content.updateAvailable ? "查看新版本" : "检查更新")
+                }
+                .foregroundStyle(content.updateAvailable ? Color.accentColor : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            Divider().frame(height: 20)
+            Button(action: content.quit) {
+                HStack {
+                    Text("退出")
+                    Spacer()
+                    Text(verbatim: "⌘Q").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 12)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .keyboardShortcut("q", modifiers: .command)
+        }
+        .font(.system(size: 12))
+        .buttonStyle(.plain)
     }
 
     private var header: some View {
@@ -167,52 +195,17 @@ private struct SettingsView: View {
                 .frame(width: 23, height: 23)
                 .accessibilityHidden(true)
             Text(verbatim: "FoldBar")
-                .font(.headline)
+                .font(.system(size: 14, weight: .semibold))
             if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                 Text(verbatim: "v\(version)")
-                    .font(.caption2.monospacedDigit())
+                    .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(.primary.opacity(0.08), in: Capsule())
             }
             Spacer(minLength: 0)
-            Button("检查更新", action: content.checkForUpdates)
-                .buttonStyle(.link)
         }
-    }
-
-    private var systemIconSettings: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Toggle("隐藏常用系统图标", isOn: Binding(
-                get: { !systemIcons.isEmpty && systemIcons.allSatisfy(\.isHidden) },
-                set: { updateSystemIcons(hidden: $0, key: nil) }
-            ))
-            .toggleStyle(.switch)
-            DisclosureGroup("逐项管理", isExpanded: $showSystemIcons) {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(systemIcons) { icon in
-                        Toggle(isOn: Binding(
-                            get: { systemIcons.first { $0.id == icon.id }?.isHidden ?? false },
-                            set: { updateSystemIcons(hidden: $0, key: icon.id) }
-                        )) {
-                            Text(icon.title)
-                        }
-                        .toggleStyle(.switch)
-                        .accessibilityLabel("隐藏\(icon.title)")
-                    }
-                }
-                .padding(.top, 6)
-            }
-            Text("控制中心和时钟由 macOS 固定。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func updateSystemIcons(hidden: Bool, key: String?) {
-        perform { try content.setSystemIconsHidden(hidden, key) }
-        systemIcons = content.readSystemIcons().map(SystemIconRow.init)
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -221,18 +214,6 @@ private struct SettingsView: View {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private struct SystemIconRow: Identifiable {
-        let id: String
-        let title: String
-        let isHidden: Bool
-
-        init(_ icon: (key: String, title: String, isHidden: Bool)) {
-            id = icon.key
-            title = icon.title
-            isHidden = icon.isHidden
         }
     }
 }
