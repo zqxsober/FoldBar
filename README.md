@@ -4,7 +4,7 @@
 <h1 align="center">FoldBar</h1>
 <p align="center">一键收起 macOS 菜单栏里不常用的图标，想用时再展开。</p>
 <p align="center">macOS 27　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
-<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.4">下载 v1.0.4 · Apple 芯片与 Intel 通用版</a></p>
+<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.5">下载 v1.0.5 · Apple 芯片与 Intel 通用版</a></p>
 
 ## macOS 27.3 · 一键收起蓝色访问指示器
 
@@ -12,13 +12,13 @@
 
 ![macOS 27.3 操作示意。蓝色指示器显示数字 3，展开列表中是微信输入法、ChatGPT 和 ChatGPT Computer Use 的示例访问记录。点击 FoldBar 双箭头后，指示器随左侧图标收起，再次点击后恢复。](docs/foldbar-macos-27-3.gif)
 
-v1.0.4 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，首次使用时请按提示授权。当指示器在箭头左侧时，单击 `>>` 可将它和左侧图标一起收起，单击 `<<` 再展开查看。
+v1.0.5 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，首次使用时请按提示授权。当指示器在箭头左侧时，单击 `>>` 可将它和左侧图标一起收起，单击 `<<` 再展开查看。
 
 **收起图标不会撤销权限，也不会停止应用访问。** 上图中的访问记录为演示数据，实际显示取决于系统版本和菜单栏布局。
 
 ## 快速开始
 
-FoldBar 常驻菜单栏，不显示 Dock 图标。折叠前需完成系统授权。旧版用户请注意，v1.0.4 已移除基础模式，macOS 15 和 26 用户请跳过此更新，继续使用 [v1.0.3](https://github.com/zqxsober/FoldBar/releases/tag/v1.0.3)。
+FoldBar 常驻菜单栏，不显示 Dock 图标。折叠前需完成系统授权。旧版用户请注意，从 v1.0.4 起已移除基础模式，macOS 15 和 26 用户请跳过此更新，继续使用 [v1.0.3](https://github.com/zqxsober/FoldBar/releases/tag/v1.0.3)。
 
 ![FoldBar 基础操作示意。单击箭头收起左侧六个图标，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
 
@@ -65,7 +65,7 @@ FoldBar 以箭头为界，按应用分组隐藏图标。授权完成后会自动
 - 折叠功能仅支持 macOS 27，需将应用安装到 `/Applications` 并授予辅助功能权限。
 - FoldBar 运行在菜单栏，无 Dock 图标，无第三方依赖。
 - 冷启动折叠后的目标为空闲内存低于 15 MB、空闲 CPU 及 GPU 为 0%。内存以进程的物理占用计。
-- AppKit 主进程负责菜单栏和自动折叠。打开设置时，FoldBar 用同一可执行文件启动临时进程加载 SwiftUI，并通过匿名管道实时同步设置。打开期间两个进程会同时占用内存，关闭面板后设置进程退出。如果设置进程启动失败、在显示面板前退出或 3 秒内未就绪，主进程会尝试直接加载设置面板。自动折叠只在需要时安排一次延迟任务。
+- AppKit 主进程负责菜单栏和自动折叠。SwiftUI 设置界面直接编入主程序。打开设置时，FoldBar 用同一可执行文件启动临时进程显示面板，并通过匿名管道实时同步设置。打开期间两个进程会同时占用内存，关闭面板后设置进程退出。如果设置进程启动失败、在显示面板前退出或 3 秒内未就绪，主进程会直接显示设置面板。自动折叠只在需要时安排一次延迟任务。
 - Release 主可执行文件目标小于 3 MB。
 
 ## 构建与测试
@@ -81,7 +81,7 @@ xcodebuild test -project FoldBar.xcodeproj -scheme FoldBar -destination 'platfor
 open /tmp/FoldBarDerivedData/Build/Products/Release/FoldBar.app
 ```
 
-默认构建使用本机 ad-hoc 签名。更新后如果原生隐藏提示缺少权限，即使系统设置中仍显示已开启，也可能需要移除旧的 FoldBar 记录，再添加新版 `/Applications/FoldBar.app` 。分发时请使用同一开发者团队签署主应用及内嵌设置 bundle。
+默认构建使用本机 ad-hoc 签名。更新后如果原生隐藏提示缺少权限，即使系统设置中仍显示已开启，也可能需要移除旧的 FoldBar 记录，再添加新版 `/Applications/FoldBar.app`。
 
 ## 许可证
 

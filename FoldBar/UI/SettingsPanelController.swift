@@ -1,9 +1,10 @@
 import AppKit
+import SwiftUI
 
 @MainActor
 final class SettingsPanelController: NSPanel, NSWindowDelegate {
     private let anchorRect: CGRect
-    private var hostingController: NSViewController?
+    private var hostingView: NSView?
     private var scrollView: NSScrollView?
     private var onClose: (() -> Void)?
 
@@ -19,7 +20,7 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         checkForUpdates: @escaping @MainActor () -> Void = {},
         quit: @escaping @MainActor () -> Void,
         onClose: @escaping @MainActor () -> Void
-    ) throws {
+    ) {
         self.anchorRect = anchorRect
         self.onClose = onClose
         super.init(
@@ -39,15 +40,6 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         title = "FoldBar"
         delegate = self
 
-        guard let bundleURL = Bundle.main.builtInPlugInsURL?.appendingPathComponent("FoldBarSettings.bundle"),
-              let bundle = Bundle(url: bundleURL) else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        try bundle.loadAndReturnError()
-        guard let type = bundle.principalClass as? NSViewController.Type else {
-            throw CocoaError(.executableNotLoadable)
-        }
-        let controller = type.init(nibName: nil, bundle: nil)
         let content: SettingsPanelContent = (
             settingsChanged, updateAvailable, nativeNotice, waitingForAccess, requestAccess,
             readLaunchAtLogin, setLaunchAtLogin, checkForUpdates, quit, { [weak self] size in
@@ -55,8 +47,9 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
                 DispatchQueue.main.async { [weak self] in self?.fitPanel(to: size) }
             }
         )
-        controller.representedObject = content
-        hostingController = controller
+        let hosting = NSHostingView(rootView: SettingsView(content: content))
+        hosting.sizingOptions = [.intrinsicContentSize]
+        hostingView = hosting
 
         let cornerRadius: CGFloat = 16
         let material: NSView
@@ -78,13 +71,13 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         material.layer?.cornerCurve = .continuous
         material.layer?.masksToBounds = true
         contentView = material
-        installMaterialContent(controller.view)
+        installMaterialContent(hosting)
     }
 
     override var canBecomeKey: Bool { true }
 
     func show() {
-        if let hostingView = hostingController?.view {
+        if let hostingView {
             fitPanel(to: hostingView.fittingSize)
         }
         NSApp.activate()
@@ -106,12 +99,12 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         orderOut(nil)
         contentView = nil
         scrollView = nil
-        hostingController = nil
+        hostingView = nil
         onClose()
     }
 
     private func fitPanel(to fittingSize: CGSize) {
-        guard let hostingView = hostingController?.view,
+        guard let hostingView,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: anchorRect.midX, y: anchorRect.midY)) })
                 ?? NSScreen.main else { return }
         let visible = screen.visibleFrame

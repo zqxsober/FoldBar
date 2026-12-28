@@ -1,20 +1,7 @@
 import AppKit
 import SwiftUI
 
-@objc(FoldBarSettingsContentController)
-@MainActor
-final class SettingsContentController: NSViewController {
-    override func loadView() {
-        guard let content = representedObject as? SettingsPanelContent else {
-            preconditionFailure("FoldBar settings panel content is required")
-        }
-        let hosting = NSHostingView(rootView: SettingsView(content: content))
-        hosting.sizingOptions = [.intrinsicContentSize]
-        view = hosting
-    }
-}
-
-private struct SettingsView: View {
+struct SettingsView: View {
     private let content: SettingsPanelContent
 
     @State private var autoCollapseEnabled: Bool

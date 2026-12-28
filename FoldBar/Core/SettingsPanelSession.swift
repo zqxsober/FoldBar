@@ -22,8 +22,8 @@ final class SettingsPanelSession {
 
         @MainActor
         func makePanel(send: @escaping @MainActor (Message) -> Void,
-                       onClose: @escaping @MainActor () -> Void) throws -> SettingsPanelController {
-            try SettingsPanelController(
+                       onClose: @escaping @MainActor () -> Void) -> SettingsPanelController {
+            SettingsPanelController(
                 anchorRect: anchorRect,
                 settingsChanged: { send(.preferences(autoCollapse: $0, seconds: $1, arrow: $2)) },
                 updateAvailable: updateAvailable,
@@ -48,6 +48,7 @@ final class SettingsPanelSession {
     private let receive: @MainActor (Message) -> Void
     private let onClose: @MainActor () -> Void
     private var state = State.starting
+    var isChildReady: Bool { state == .ready }
     private(set) var localPanel: SettingsPanelController?
 
     init(config: Configuration, receive: @escaping @MainActor (Message) -> Void,
@@ -82,7 +83,7 @@ final class SettingsPanelSession {
                     if event == .ready, self.state == .starting {
                         self.state = .ready
                         self.timeout.cancel()
-                    } else if self.state == .ready && event != .ready {
+                    } else if self.isChildReady && event != .ready {
                         self.receive(event)
                     }
                 }
@@ -105,18 +106,9 @@ final class SettingsPanelSession {
         lifetime.fileHandleForWriting.closeFile()
         if process.isRunning { process.terminate() }
         NSLog("FoldBar: opening settings in process: %@", reason)
-        do {
-            let panel = try config.makePanel(send: receive, onClose: { [weak self] in self?.closeAndRelease() })
-            localPanel = panel
-            panel.show()
-        } catch {
-            closeAndRelease()
-            let alert = NSAlert()
-            alert.messageText = "无法打开 FoldBar 设置"
-            alert.informativeText = "请确认已完整安装 FoldBar.app。\n" + error.localizedDescription
-            NSApp.activate()
-            alert.runModal()
-        }
+        let panel = config.makePanel(send: receive, onClose: { [weak self] in self?.closeAndRelease() })
+        localPanel = panel
+        panel.show()
     }
 
     static func readMessages(from input: FileHandle, receive: (Message) -> Void) async throws {
@@ -152,7 +144,7 @@ final class SettingsPanelSession {
         let notice = CommandLine.arguments[3]
         let config = Configuration(anchorRect: anchorRect, updateAvailable: CommandLine.arguments[5] == "true",
                                    notice: notice.isEmpty ? nil : notice, waitingForAccess: waitingForAccess)
-        let panel = try config.makePanel(send: send, onClose: { NSApp.terminate(nil) })
+        let panel = config.makePanel(send: send, onClose: { NSApp.terminate(nil) })
         // EOF also occurs if the parent crashes or is force-quit.
         FileHandle.standardInput.readabilityHandler = { [weak panel] input in
             input.readabilityHandler = nil

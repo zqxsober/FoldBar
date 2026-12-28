@@ -26,6 +26,7 @@ targets:
       - FoldBar/UI/PanelPositioner.swift
       - FoldBar/UI/SettingsPanelController.swift
       - FoldBar/UI/SettingsPanelContent.swift
+      - FoldBar/UI/SettingsView.swift
       - FoldBar/Resources/Assets.xcassets
     settings:
       base:
@@ -34,23 +35,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_OBJC_BRIDGING_HEADER: FoldBar/Core/FBVisibility.h
-    dependencies:
-      - target: FoldBarSettings
-        embed: true
-        link: false
-        copy:
-          destination: plugins
-  FoldBarSettings:
-    type: bundle
-    platform: macOS
-    sources:
-      - FoldBar/UI/SettingsPanelContent.swift
-      - FoldBar/UI/SettingsView.swift
-      - FoldBar/Core/SettingsStore.swift
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.foldbar.app.settings
-        INFOPLIST_FILE: FoldBar/Resources/Settings-Info.plist
   FoldBarTests:
     type: bundle.unit-test
     platform: macOS

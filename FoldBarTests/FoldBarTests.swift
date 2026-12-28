@@ -1026,6 +1026,23 @@ final class SettingsPanelControllerTests: XCTestCase {
         )
     }
 
+    func testSettingsChildDisplaysBuiltInPanel() async throws {
+        let session = try makeSession(onClose: {})
+        defer { session.closeAndRelease() }
+        session.start { process in
+            // Launch the actual settings executable without injecting the XCTest host.
+            process.environment = ProcessInfo.processInfo.environment.filter {
+                !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("DYLD_")
+            }
+            try process.run()
+        }
+        for _ in 0..<150 where !session.isChildReady && session.localPanel == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.isChildReady)
+        XCTAssertNil(session.localPanel)
+    }
+
     func testLaunchErrorShowsLocalPanelAndClosesOnce() throws {
         var closed = 0
         let session = try makeSession { closed += 1 }
@@ -1089,11 +1106,11 @@ final class SettingsPanelControllerTests: XCTestCase {
         XCTAssertEqual(received, expected)
     }
 
-    func testLoadsEmbeddedContentSizesAndReleasesPanel() throws {
+    func testBuiltInSettingsPanelSizesAndReleasesContent() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let anchor = CGRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY - 24, width: 24, height: 24)
         var closeCount = 0
-        let panel = try SettingsPanelController(
+        let panel = SettingsPanelController(
             anchorRect: anchor,
             settingsChanged: { _, _, _ in },
             readLaunchAtLogin: { false },

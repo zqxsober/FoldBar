@@ -7,22 +7,19 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		0314B27167544AB1A6F90470 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6080BB49ADB241BBCFBDDCD0 /* SettingsView.swift */; };
 		0501AA6B61B0D1FEE5A2522B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4380A8F558C3E8171AB833DF /* Assets.xcassets */; };
-		06B60CB8981F6CF2C2F1E714 /* FoldBarSettings.bundle in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = CDA2440B76948CF4500ED3B2 /* FoldBarSettings.bundle */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		079951B9006B02379D6966CB /* SpacerFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3048431170FB709F6A53075 /* SpacerFitter.swift */; };
 		12FE874524A6034A9BDDDA2F /* FBVisibility.m in Sources */ = {isa = PBXBuildFile; fileRef = DCADCD329A5A16C2B849E780 /* FBVisibility.m */; };
 		2A3B79335F4A650A143ACE9F /* SettingsPanelSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C252733087AC6820CA4A9490 /* SettingsPanelSession.swift */; };
+		2C08619E912EC19F154E02B7 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6080BB49ADB241BBCFBDDCD0 /* SettingsView.swift */; };
 		393CD40BF7443330C122F766 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 829B3E402A6177604EC748C2 /* UpdateChecker.swift */; };
 		3F20A80342D92DEF3EC59916 /* FoldBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 117FC9B5F4789637305748C9 /* FoldBarTests.swift */; };
 		559F2FE0F276B07A41A6D401 /* AutoCollapseScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB14D1D73D1A58C7A695E228 /* AutoCollapseScheduler.swift */; };
 		586FB5AF7158E4D1C800FA43 /* SettingsPanelContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54C9D92C72BCC9197BC41F9 /* SettingsPanelContent.swift */; };
-		768769C1C4CF3EDA0F81BB93 /* SettingsPanelContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54C9D92C72BCC9197BC41F9 /* SettingsPanelContent.swift */; };
 		8550FBA1BB47FFB8F194F4D5 /* SettingsPanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C652EDF0B9456CEF75B9A9 /* SettingsPanelController.swift */; };
 		90D8542C50B827AF13AEC560 /* NativeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E00706451CCB36874E11CA0 /* NativeVisibility.swift */; };
 		921845F948D3DD7E6ABA86E7 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5543E05BF79B531B8D81939C /* main.swift */; };
 		9464C9D8FE3A6B11A3C071B3 /* StatusBarIconFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FE35349CF7197F33F290EF8 /* StatusBarIconFactory.swift */; };
-		955CAEB183CB5BF80B76905A /* SettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28EF9451A312B31C573AC62A /* SettingsStore.swift */; };
 		9A61D5673F9010E469F83B8E /* SystemIconManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A45808ED9520CFAE99CA5D14 /* SystemIconManager.swift */; };
 		9B5F42B668D1C911D23B53A1 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99589B61231AF5BE6B0435F8 /* AppDelegate.swift */; };
 		B077A372A11536A23AEB0C19 /* PanelPositioner.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE2088F9EB03FB8E0C750999 /* PanelPositioner.swift */; };
@@ -39,28 +36,7 @@
 			remoteGlobalIDString = A357EE3C271F6038B0E6D917;
 			remoteInfo = FoldBar;
 		};
-		CBB9EAC9EEE6CA978D3C08D2 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 6033FF32FF40F240860646B6 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 6A0496BDF464A88825C7824E;
-			remoteInfo = FoldBarSettings;
-		};
 /* End PBXContainerItemProxy section */
-
-/* Begin PBXCopyFilesBuildPhase section */
-		DB57D29F7577133D1CF67975 /* Embed Dependencies */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
-			files = (
-				06B60CB8981F6CF2C2F1E714 /* FoldBarSettings.bundle in Embed Dependencies */,
-			);
-			name = "Embed Dependencies";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		117FC9B5F4789637305748C9 /* FoldBarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoldBarTests.swift; sourceTree = "<group>"; };
@@ -80,7 +56,6 @@
 		A45808ED9520CFAE99CA5D14 /* SystemIconManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemIconManager.swift; sourceTree = "<group>"; };
 		C252733087AC6820CA4A9490 /* SettingsPanelSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPanelSession.swift; sourceTree = "<group>"; };
 		CB05CE14DF90F7F6E4DFDF42 /* StatusBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarController.swift; sourceTree = "<group>"; };
-		CDA2440B76948CF4500ED3B2 /* FoldBarSettings.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FoldBarSettings.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
 		DCADCD329A5A16C2B849E780 /* FBVisibility.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = FBVisibility.m; sourceTree = "<group>"; };
 		DE2088F9EB03FB8E0C750999 /* PanelPositioner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelPositioner.swift; sourceTree = "<group>"; };
 		F3048431170FB709F6A53075 /* SpacerFitter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpacerFitter.swift; sourceTree = "<group>"; };
@@ -164,7 +139,6 @@
 			isa = PBXGroup;
 			children = (
 				57F1F6CC7E3187F59CD31EC4 /* FoldBar.app */,
-				CDA2440B76948CF4500ED3B2 /* FoldBarSettings.bundle */,
 				A21DBA7915B67863E41EA6CB /* FoldBarTests.xctest */,
 			);
 			name = Products;
@@ -191,35 +165,16 @@
 			productReference = A21DBA7915B67863E41EA6CB /* FoldBarTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
-		6A0496BDF464A88825C7824E /* FoldBarSettings */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 0A5F449C46879A97B6588EDF /* Build configuration list for PBXNativeTarget "FoldBarSettings" */;
-			buildPhases = (
-				5712B806526E3C0407289C34 /* Sources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = FoldBarSettings;
-			packageProductDependencies = (
-			);
-			productName = FoldBarSettings;
-			productReference = CDA2440B76948CF4500ED3B2 /* FoldBarSettings.bundle */;
-			productType = "com.apple.product-type.bundle";
-		};
 		A357EE3C271F6038B0E6D917 /* FoldBar */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 2B17F3CBD41D55C5BF43333E /* Build configuration list for PBXNativeTarget "FoldBar" */;
 			buildPhases = (
 				5207F306036C4BE82A897761 /* Sources */,
 				64C632E4E222A00594A1AB57 /* Resources */,
-				DB57D29F7577133D1CF67975 /* Embed Dependencies */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				FBD2C4AE1B366872E6649ABE /* PBXTargetDependency */,
 			);
 			name = FoldBar;
 			packageProductDependencies = (
@@ -254,7 +209,6 @@
 			projectRoot = "";
 			targets = (
 				A357EE3C271F6038B0E6D917 /* FoldBar */,
-				6A0496BDF464A88825C7824E /* FoldBarSettings */,
 				25644D409721E3BB0964F57E /* FoldBarTests */,
 			);
 		};
@@ -294,22 +248,13 @@
 				8550FBA1BB47FFB8F194F4D5 /* SettingsPanelController.swift in Sources */,
 				2A3B79335F4A650A143ACE9F /* SettingsPanelSession.swift in Sources */,
 				BA52EFC48E7132AE940EF523 /* SettingsStore.swift in Sources */,
+				2C08619E912EC19F154E02B7 /* SettingsView.swift in Sources */,
 				079951B9006B02379D6966CB /* SpacerFitter.swift in Sources */,
 				FDCDA09A56ACD4E25B5F6308 /* StatusBarController.swift in Sources */,
 				9464C9D8FE3A6B11A3C071B3 /* StatusBarIconFactory.swift in Sources */,
 				9A61D5673F9010E469F83B8E /* SystemIconManager.swift in Sources */,
 				393CD40BF7443330C122F766 /* UpdateChecker.swift in Sources */,
 				921845F948D3DD7E6ABA86E7 /* main.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		5712B806526E3C0407289C34 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				768769C1C4CF3EDA0F81BB93 /* SettingsPanelContent.swift in Sources */,
-				955CAEB183CB5BF80B76905A /* SettingsStore.swift in Sources */,
-				0314B27167544AB1A6F90470 /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -320,11 +265,6 @@
 			isa = PBXTargetDependency;
 			target = A357EE3C271F6038B0E6D917 /* FoldBar */;
 			targetProxy = 9FD5E92E4C948FF8B6C0FE7C /* PBXContainerItemProxy */;
-		};
-		FBD2C4AE1B366872E6649ABE /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = 6A0496BDF464A88825C7824E /* FoldBarSettings */;
-			targetProxy = CBB9EAC9EEE6CA978D3C08D2 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -343,20 +283,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.foldbar.app.tests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FoldBar.app/Contents/MacOS/FoldBar";
-			};
-			name = Debug;
-		};
-		469FC6A9A1D3377F631A42C1 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				COMBINE_HIDPI_IMAGES = YES;
-				INFOPLIST_FILE = "FoldBar/Resources/Settings-Info.plist";
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.foldbar.app.settings;
-				SDKROOT = macosx;
 			};
 			name = Debug;
 		};
@@ -523,20 +449,6 @@
 			};
 			name = Debug;
 		};
-		893AC6826888A9C86EC0BE32 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				COMBINE_HIDPI_IMAGES = YES;
-				INFOPLIST_FILE = "FoldBar/Resources/Settings-Info.plist";
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.foldbar.app.settings;
-				SDKROOT = macosx;
-			};
-			name = Release;
-		};
 		97568C0BFDC049C9CC011541 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -557,15 +469,6 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		0A5F449C46879A97B6588EDF /* Build configuration list for PBXNativeTarget "FoldBarSettings" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				469FC6A9A1D3377F631A42C1 /* Debug */,
-				893AC6826888A9C86EC0BE32 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Debug;
-		};
 		2B17F3CBD41D55C5BF43333E /* Build configuration list for PBXNativeTarget "FoldBar" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

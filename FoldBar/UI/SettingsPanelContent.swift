@@ -1,6 +1,5 @@
 import Foundation
 
-// Only system types cross the boundary into the lazily loaded settings bundle.
 typealias SettingsPanelContent = (
     settingsChanged: @MainActor (Bool, Double, String) -> Void,
     updateAvailable: Bool,
