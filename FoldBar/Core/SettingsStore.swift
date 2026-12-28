@@ -12,6 +12,7 @@ final class SettingsStore {
         static let autoCollapseSeconds = "autoCollapseSeconds"
         static let arrowStyle = "arrowStyle"
         static let showExpandedDivider = "showExpandedDivider"
+        static let lastLaunchVersion = "lastLaunchVersion"
         static let nativeHidingEnabled = "nativeHidingEnabled"
         static let savedSystemIconStates = "savedSystemIconStates"
     }
@@ -51,6 +52,15 @@ final class SettingsStore {
                 ?? (ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27)
         }
         set { defaults.set(newValue, forKey: Key.nativeHidingEnabled) }
+    }
+
+    // Older builds did not record their version. Only an explicit opt-in identifies a legacy upgrade.
+    func recordLaunch(version: String) -> Bool {
+        let previous = defaults.string(forKey: Key.lastLaunchVersion)
+        defaults.set(version, forKey: Key.lastLaunchVersion)
+        guard nativeHidingEnabled else { return false }
+        guard let previous else { return defaults.bool(forKey: Key.nativeHidingEnabled) }
+        return version.compare(previous, options: .numeric) == .orderedDescending
     }
 
     var savedSystemIconStates: [String: Int] {

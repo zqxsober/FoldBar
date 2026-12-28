@@ -23,6 +23,7 @@ final class NativeVisibility {
         let url: URL
     }
 
+    private var knownHidden: [pid_t: String] = [:]
     private var hiddenOrder: [App] = []
     private var dragMonitor: Any?
     private var restore: Task<Void, Never>?
@@ -49,7 +50,7 @@ final class NativeVisibility {
     static func accessError(trusted: Bool, onMissingAccess: () -> Void = {}) -> String? {
         guard !trusted else { return nil }
         onMissingAccess()
-        return "请在「隐私与安全 → \(accessPaneName)」中允许 FoldBar，再重新开启原生隐藏。"
+        return "请在「隐私与安全 → \(accessPaneName)」中允许 FoldBar。授权后将自动启用原生隐藏。"
     }
 
     static func requestAccess(
@@ -67,12 +68,16 @@ final class NativeVisibility {
     }
 
     // Keep ambiguous and split groups visible. The system applies the list per bundle.
-    nonisolated static func plan(_ apps: [(App, [CGFloat]?)], boundary: CGFloat, ownID: String) -> Plan {
+    nonisolated static func plan(_ apps: [(App, [CGFloat]?)], boundary: CGFloat, ownID: String,
+                                 knownHidden: [pid_t: String] = [:]) -> Plan {
         var visible: Set<String> = [ownID]
         var hidden = Set<String>()
         for (app, positions) in apps {
             if app.id == ownID || app.id.hasPrefix("com.apple.") {
                 visible.insert(app.id)
+            } else if positions?.isEmpty != false, knownHidden[app.pid] == app.id {
+                // Overflow can remove an item's AX children until the next layout.
+                hidden.insert(app.id)
             } else if let positions, !positions.isEmpty, positions.allSatisfy({ $0.isFinite && $0 < boundary }) {
                 hidden.insert(app.id)
             } else {
@@ -84,7 +89,18 @@ final class NativeVisibility {
         return hidden.isSubset(of: visible) ? .empty : .allow(visible.sorted())
     }
 
-    func collapse(at boundary: CGFloat, completion: @escaping @MainActor (Plan) -> Void) {
+    // Convert AppKit's bottom-left origin to the global top-left coordinates used by AX.
+    nonisolated static func menuBarFrame(screen: CGRect, primaryTop: CGFloat, height: CGFloat) -> CGRect {
+        CGRect(x: screen.minX, y: primaryTop - screen.maxY, width: screen.width, height: height)
+    }
+
+    static func menuBarFrame(for screen: NSScreen) -> CGRect {
+        menuBarFrame(screen: screen.frame, primaryTop: NSScreen.screens[0].frame.maxY,
+                     height: max(screen.safeAreaInsets.top, NSStatusBar.system.thickness) + 5)
+    }
+
+    func collapse(at boundary: CGFloat, menuBar: CGRect, checkOverflow: Bool,
+                  completion: @escaping @MainActor (Plan) -> Void) {
         guard let ownID = Bundle.main.bundleIdentifier, Self.availabilityError() == nil else {
             completion(.fallback)
             return
@@ -94,16 +110,41 @@ final class NativeVisibility {
                   url.pathExtension == "app", !app.isTerminated else { return nil }
             return App(id: id, pid: app.processIdentifier, url: url)
         }
+        let previous = knownHidden
         begin(with: FBVisibility(), read: { [weak self] in
-            let snapshot = await Self.scanPositions(apps, read: Self.positions)
+            let snapshot = await Self.scanPositions(apps) { Self.positions(pid: $0, in: menuBar) }
             guard !Task.isCancelled else { return .empty }
-            let plan = Self.plan(snapshot, boundary: boundary, ownID: ownID)
+            let plan = Self.plan(snapshot, boundary: boundary, ownID: ownID, knownHidden: previous)
             if case .allow(let visible) = plan {
-                let order = Self.orderedHiddenApps(snapshot, visible: Set(visible))
-                await self?.remember(order)
+                await self?.remember(snapshot, visible: Set(visible))
             }
             return plan
-        }, completion: completion)
+        }) { [weak self] plan in
+            completion(plan)
+            guard let self, checkOverflow, case .allow(let visible) = plan else { return }
+            self.afterLayoutSettles { [weak self] in
+                self?.checkOverflow(apps, visible: visible, menuBar: menuBar, boundary: boundary,
+                                    ownID: ownID, completion: completion)
+            }
+        }
+    }
+
+    // Only rescan allowed apps. Restricted items can report stale coordinates even when hidden.
+    private func checkOverflow(_ apps: [App], visible: [String], menuBar: CGRect, boundary: CGFloat,
+                               ownID: String, completion: @escaping @MainActor (Plan) -> Void) {
+        let allowed = Set(visible)
+        let candidates = apps.filter { allowed.contains($0.id) && !$0.id.hasPrefix("com.apple.") }
+        scan = Task { [weak self] in
+            let snapshot = await Self.scanPositions(candidates) { Self.positions(pid: $0, in: menuBar) }
+            guard !Task.isCancelled, let self,
+                  case .allow(let remaining) = Self.plan(snapshot, boundary: boundary, ownID: ownID) else { return }
+            let removed = Set(candidates.map(\.id)).subtracting(remaining)
+            guard !removed.isEmpty else { return }
+            for app in candidates where removed.contains(app.id) { self.knownHidden[app.pid] = app.id }
+            let corrected = Plan.allow(visible.filter { !removed.contains($0) })
+            self.scan = nil
+            self.begin(with: FBVisibility(), read: { corrected }, completion: completion)
+        }
     }
 
     // AX workers finish in arbitrary order. Only single-icon apps have an unambiguous drag target.
@@ -114,8 +155,11 @@ final class NativeVisibility {
         }.sorted { $0.1 < $1.1 }.map { $0.0 }
     }
 
-    private func remember(_ order: [App]) {
+    private func remember(_ snapshot: [(App, [CGFloat]?)], visible: Set<String>) {
         guard !Task.isCancelled else { return }
+        knownHidden = [:]
+        for (app, _) in snapshot where !visible.contains(app.id) { knownHidden[app.pid] = app.id }
+        let order = Self.orderedHiddenApps(snapshot, visible: visible)
         // A transient system shuffle must not become the next reference order.
         if hiddenOrder.map(\.pid).sorted() != order.map(\.pid).sorted() {
             hiddenOrder = order
@@ -198,7 +242,7 @@ final class NativeVisibility {
         return (desired[index], current[index])
     }
 
-    func showIcons(boundary: @escaping @MainActor () -> CGFloat?) {
+    func showIcons(boundary: @escaping @MainActor () -> (edge: CGFloat, bar: CGRect)?) {
         let order = restriction == nil ? [] : hiddenOrder
         expand()
         guard !order.isEmpty else { return }
@@ -206,10 +250,11 @@ final class NativeVisibility {
         dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
             guard event.modifierFlags.contains(.command),
                   event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()),
-                  let screen = NSScreen.screens.first,
-                  NSEvent.mouseLocation.y >= screen.frame.maxY - NSStatusBar.system.thickness else { return }
+                  let layout = boundary(),
+                  let eventPoint = event.cgEvent?.location, layout.bar.contains(eventPoint) else { return }
             self?.restore?.cancel()
             self?.hiddenOrder = []
+            self?.knownHidden = [:]
         }
         guard order.count > 1 else { return }
         restore = Task {
@@ -218,13 +263,12 @@ final class NativeVisibility {
             for _ in 1..<order.count {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
                 let snapshot = await Self.scanPositions(order, read: Self.frames)
-                guard !Task.isCancelled, let edge = boundary(),
+                guard !Task.isCancelled, let (edge, bar) = boundary(),
                       Self.canRestore(since: started) else { return }
                 var icons: [pid_t: CGRect] = [:]
                 for (app, frames) in snapshot {
                     guard let frames, frames.count == 1, let frame = frames.first,
-                          frame.maxX <= edge, frame.minX >= 0, frame.minY >= 0,
-                          frame.maxY <= NSStatusBar.system.thickness + 5,
+                          frame.maxX <= edge, bar.contains(frame),
                           NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier == app.id else { return }
                     icons[app.pid] = frame
                 }
@@ -292,8 +336,9 @@ final class NativeVisibility {
         old?.invalidate()
     }
 
-    nonisolated private static func positions(pid: pid_t) -> [CGFloat]? {
-        frames(pid: pid)?.map(\.midX)
+    nonisolated private static func positions(pid: pid_t, in bar: CGRect) -> [CGFloat]? {
+        guard let frames = frames(pid: pid), frames.allSatisfy({ bar.contains($0) }) else { return nil }
+        return frames.map(\.midX)
     }
 
     nonisolated private static func frames(pid: pid_t) -> [CGRect]? {

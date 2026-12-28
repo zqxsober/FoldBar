@@ -61,6 +61,10 @@ private struct SettingsView: View {
         content.settingsChanged(autoCollapseEnabled, autoCollapseSeconds, arrowStyle.rawValue, showExpandedDivider)
     }
 
+    private var waitingForAccess: Bool {
+        nativeHidingEnabled && content.waitingForAccess
+    }
+
     private var sections: some View {
         VStack(alignment: .leading, spacing: 9) {
             header
@@ -103,11 +107,17 @@ private struct SettingsView: View {
                 Text("按应用隐藏箭头左侧的图标。需要辅助功能授权，使用私有接口，可能影响时钟、录音和摄像头提示。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if let nativeNotice {
+                if waitingForAccess {
+                    HStack {
+                        Text("等待授权 · 当前使用基础模式").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("前往授权") { _ = content.setNativeHiding(true) }
+                    }
+                } else if let nativeNotice {
                     Text(nativeNotice).font(.caption).foregroundStyle(.orange)
                 }
             }
-            if !nativeHidingEnabled {
+            if !nativeHidingEnabled || waitingForAccess {
                 Toggle("展开时显示分界线", isOn: $showExpandedDivider)
                     .toggleStyle(.switch)
             }
@@ -116,7 +126,7 @@ private struct SettingsView: View {
             Divider()
             if #available(macOS 26.0, *) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(nativeHidingEnabled ? "原生隐藏仅按应用分组，系统图标请在系统设置中管理。" : "系统图标（Wi-Fi、蓝牙、电池等）可按住 ⌘ 拖到 FoldBar 左侧一并折叠，或在系统设置中管理。")
+                    Text(nativeHidingEnabled && !waitingForAccess ? "原生隐藏仅按应用分组，系统图标请在系统设置中管理。" : "系统图标（Wi-Fi、蓝牙、电池等）可按住 ⌘ 拖到 FoldBar 左侧一并折叠，或在系统设置中管理。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("打开「菜单栏」系统设置…", action: content.openSystemMenuBarSettings)
@@ -166,6 +176,9 @@ private struct SettingsView: View {
                     .padding(.vertical, 2)
                     .background(.primary.opacity(0.08), in: Capsule())
             }
+            Spacer(minLength: 0)
+            Button("检查更新", action: content.checkForUpdates)
+                .buttonStyle(.link)
         }
     }
 

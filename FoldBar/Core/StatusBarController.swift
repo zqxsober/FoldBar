@@ -48,11 +48,13 @@ final class StatusBarController: NSObject {
 
     private let statusBar = NSStatusBar.system
     private let settings = SettingsStore()
+    private let updates = UpdateChecker()
     private let scheduler = AutoCollapseScheduler()
     private var startupRetry: NativeStartupRetry?
     private let spacerFitter = SpacerFitter()
     private var native: NativeVisibility?
     private var nativeNotice: String?
+    private let accessRecovery = NativeAccessRecovery()
     private var toggleItem: NSStatusItem?
     private var overflowSpacerItem: NSStatusItem?
     private var spacerItem: NSStatusItem?
@@ -65,15 +67,25 @@ final class StatusBarController: NSObject {
 
     override init() {
         super.init()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let upgraded = version.map { settings.recordLaunch(version: $0) } ?? false
+        var missingAccess = false
         if settings.nativeHidingEnabled {
-            if let reason = NativeVisibility.availabilityError() {
-                settings.nativeHidingEnabled = false
-                nativeNotice = reason
-            } else {
+            nativeNotice = NativeVisibility.availabilityError { missingAccess = true }
+            if nativeNotice == nil {
                 native = NativeVisibility()
+            } else if !missingAccess {
+                settings.nativeHidingEnabled = false
             }
         }
         createStatusItems()
+        if missingAccess {
+            waitForNativeAccess()
+            if upgraded {
+                DispatchQueue.main.async { [weak self] in self?.showAccessPrompt(afterUpdate: true) }
+            }
+        }
+        updates.start()
         if #available(macOS 26.0, *) {
             updateActivationObserver()
             NotificationCenter.default.addObserver(
@@ -102,6 +114,7 @@ final class StatusBarController: NSObject {
     }
 
     func releaseNativeHiding() {
+        accessRecovery.cancel()
         native?.expand()
     }
 
@@ -317,31 +330,47 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func setNativeHiding(_ enabled: Bool) -> String? {
-        if enabled, let reason = NativeVisibility.availabilityError(onMissingAccess: { [weak self] in
-            DispatchQueue.main.async { [weak self] in self?.showAccessPrompt() }
-        }) { return reason }
-        nativeNotice = nil
-        // The old anchor and hosting view must outlive the current SwiftUI action.
-        DispatchQueue.main.async { [weak self] in
-            self?.switchMode(nativeEnabled: enabled)
+    private func waitForNativeAccess() {
+        accessRecovery.start(available: { AXIsProcessTrusted() && NativeVisibility.availabilityError() == nil }) { [weak self] in
+            guard let self, self.settings.nativeHidingEnabled, self.native == nil else { return }
+            self.nativeNotice = nil
+            self.switchMode(nativeEnabled: true, preserveCollapse: true)
         }
-        return nil
     }
 
-    private func showAccessPrompt() {
+    private func setNativeHiding(_ enabled: Bool) {
+        if enabled {
+            var missingAccess = false
+            if let reason = NativeVisibility.availabilityError(onMissingAccess: { missingAccess = true }) {
+                nativeNotice = reason
+                if missingAccess {
+                    settings.nativeHidingEnabled = true
+                    waitForNativeAccess()
+                    showAccessPrompt()
+                }
+                return
+            }
+        }
+        nativeNotice = nil
+        switchMode(nativeEnabled: enabled)
+    }
+
+    private func showAccessPrompt(afterUpdate: Bool = false) {
+        guard settings.nativeHidingEnabled, NativeVisibility.availabilityError() != nil else { return }
         // A system prompt can dismiss the transient SwiftUI panel before its notice is read.
         panel?.closeAndRelease()
         NSApp.activate()
         let alert = NSAlert()
-        alert.messageText = "原生隐藏需要辅助功能授权"
+        alert.messageText = afterUpdate ? "FoldBar 已更新，请重新授权原生隐藏" : "原生隐藏需要辅助功能授权"
         alert.informativeText = """
+        当前使用基础模式。授权后将自动恢复原生隐藏，无需重启或重新打开开关。
+
         FoldBar 用这项权限读取菜单栏图标的位置。整机授权允许控制 Mac 和所有 App、访问所有数据。请仅向可信版本授权，也可以继续使用免授权的基础模式。
 
-        在「隐私与安全 → \(NativeVisibility.accessPaneName)」中查看 FoldBar。列表里没有时，点「＋」添加 /Applications/FoldBar.app。授权后，请再次开启「原生隐藏」。
+        在「隐私与安全 → \(NativeVisibility.accessPaneName)」中查看 FoldBar。列表里没有时，点「＋」添加 /Applications/FoldBar.app。若已开启但未生效，请移除旧记录并重新添加。
         """
-        alert.addButton(withTitle: "打开系统设置…")
-        alert.addButton(withTitle: "暂不开启").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "前往授权")
+        alert.addButton(withTitle: "稍后处理").keyEquivalent = "\u{1b}"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         if !NativeVisibility.requestAccess() {
             let fallback = NSAlert()
@@ -351,12 +380,13 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func switchMode(nativeEnabled: Bool) {
+    private func switchMode(nativeEnabled: Bool, preserveCollapse: Bool = false, waitingForAccess: Bool = false) {
+        accessRecovery.cancel()
         native?.expand()
         native = nativeEnabled ? NativeVisibility() : nil
         if #available(macOS 26.0, *) { updateActivationObserver() }
-        settings.nativeHidingEnabled = nativeEnabled
-        isCollapsed = false
+        if !waitingForAccess { settings.nativeHidingEnabled = nativeEnabled }
+        if !preserveCollapse { isCollapsed = false }
         rebuildItems(reset: false)
     }
 
@@ -377,17 +407,19 @@ final class StatusBarController: NSObject {
             engine.showIcons { [weak self] in
                 guard let window = self?.toggleItem?.button?.window,
                       window.occlusionState.contains(.visible) else { return nil }
-                return window.frame.midX
+                guard let screen = window.screen else { return nil }
+                return (window.frame.midX, NativeVisibility.menuBarFrame(for: screen))
             }
             finishNativeTransition()
             return
         }
-        guard let window = toggleItem?.button?.window, window.screen != nil, !window.frame.isEmpty,
+        guard let window = toggleItem?.button?.window, let screen = window.screen, !window.frame.isEmpty,
               window.occlusionState.contains(.visible) else {
             nativeCollapseMissed(atLaunch: atLaunch)
             return
         }
-        engine.collapse(at: window.frame.midX) { [weak self, weak engine] result in
+        engine.collapse(at: window.frame.midX, menuBar: NativeVisibility.menuBarFrame(for: screen),
+                        checkOverflow: screen.safeAreaInsets.top > 0) { [weak self, weak engine] result in
             guard let self, let engine else { return }
             switch result {
             case .allow:
@@ -404,9 +436,11 @@ final class StatusBarController: NSObject {
                 self.nativeNotice = "未找到可隐藏的应用，请按住 ⌘ 将应用图标拖到箭头左侧。"
                 self.toggleItem?.button?.toolTip = self.nativeNotice
             case .fallback:
-                self.nativeNotice = NativeVisibility.availabilityError()
+                var missingAccess = false
+                self.nativeNotice = NativeVisibility.availabilityError { missingAccess = true }
                     ?? "原生隐藏不可用，或右侧有无法保留的应用，已切回基础模式。"
-                self.switchMode(nativeEnabled: false)
+                self.switchMode(nativeEnabled: false, waitingForAccess: missingAccess)
+                if missingAccess { self.waitForNativeAccess() }
                 self.transition(to: true)
             }
         }
@@ -569,7 +603,7 @@ final class StatusBarController: NSObject {
         scheduler.cancel()
         do {
             panel = try SettingsPanelSession(
-                anchorRect: anchor, notice: nativeNotice,
+                anchorRect: anchor, notice: nativeNotice, waitingForAccess: native == nil && settings.nativeHidingEnabled,
                 receive: { [weak self] message in self?.handleSettings(message) },
                 onClose: { [weak self] in
                     self?.panel = nil
@@ -592,12 +626,41 @@ final class StatusBarController: NSObject {
         case .reset:
             DispatchQueue.main.async { [weak self] in self?.resetPositions() }
         case .native(let enabled):
-            _ = setNativeHiding(enabled)
+            setNativeHiding(enabled)
         case .menuBarSettings:
             panel?.closeAndRelease()
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!)
+        case .checkForUpdates:
+            panel?.closeAndRelease()
+            updates.check(manually: true)
         case .quit:
             NSApp.terminate(nil)
         }
+    }
+}
+
+@MainActor
+final class NativeAccessRecovery {
+    private let scheduler: AutoCollapseScheduler
+
+    init(scheduler: AutoCollapseScheduler = AutoCollapseScheduler()) {
+        self.scheduler = scheduler
+    }
+
+    // Back off after two minutes if the user defers authorization.
+    func start(attempt: Int = 0, available: @escaping @MainActor () -> Bool,
+               restore: @escaping @MainActor () -> Void) {
+        scheduler.schedule(after: attempt < 60 ? 2 : 15) { [weak self] in
+            guard let self else { return }
+            if available() {
+                restore()
+            } else {
+                self.start(attempt: attempt + 1, available: available, restore: restore)
+            }
+        }
+    }
+
+    func cancel() {
+        scheduler.cancel()
     }
 }

@@ -2,6 +2,27 @@ import AppKit
 import XCTest
 @testable import FoldBar
 
+final class UpdateCheckerTests: XCTestCase {
+    func testNumericVersionsAndSkippedRelease() throws {
+        let release = GitHubRelease(tagName: "v1.10.0", draft: false, prerelease: false, assets: [])
+        XCTAssertTrue(try release.isUpdate(current: "1.9.9", skipped: nil))
+        XCTAssertTrue(try release.isUpdate(current: "1.9.9", skipped: "v1.9.10"))
+        XCTAssertFalse(try release.isUpdate(current: "1.9.9", skipped: "v1.10.0"))
+        XCTAssertFalse(try release.isUpdate(current: "1.10.0", skipped: nil))
+        XCTAssertFalse(try release.isUpdate(current: "2.0.0", skipped: nil))
+    }
+
+    func testIgnoresUnpublishedAndMalformedVersions() throws {
+        for (draft, prerelease) in [(true, false), (false, true)] {
+            let release = GitHubRelease(tagName: "v2.0.0", draft: draft, prerelease: prerelease, assets: [])
+            XCTAssertFalse(try release.isUpdate(current: "1.0.0", skipped: nil))
+        }
+        for tag in ["v1.0.0-beta", "v2..0", "v1.0", "v1.0.0/../../"] {
+            XCTAssertThrowsError(try GitHubRelease.version(tag))
+        }
+    }
+}
+
 @MainActor
 final class AppInstanceTests: XCTestCase {
     func testOnlyOneInstanceCanOwnStatusItemsUntilExit() throws {
@@ -79,6 +100,24 @@ final class NativeVisibilityTests: XCTestCase {
             (app("duplicate"), [40]), (app("duplicate"), [140])
         ], boundary: 100, ownID: "own")
         XCTAssertEqual(result, .allow(["com.apple.controlcenter", "duplicate", "own", "right", "split", "unknown"]))
+    }
+
+    func testOverflowKeepsConfirmedAppsHiddenUntilTheyMoveRight() {
+        let previous: [pid_t: String] = [1: "hidden"]
+        for positions: [CGFloat]? in [nil, []] {
+            XCTAssertEqual(NativeVisibility.plan([(app("hidden"), positions), (app("unknown"), nil)],
+                boundary: -365, ownID: "own", knownHidden: previous), .allow(["own", "unknown"]))
+        }
+        XCTAssertEqual(NativeVisibility.plan([(app("hidden"), [-300])], boundary: -365,
+                                             ownID: "own", knownHidden: previous), .empty)
+    }
+
+    func testMenuBarCoordinatesForOffsetBuiltInDisplay() {
+        let bar = NativeVisibility.menuBarFrame(screen: CGRect(x: -1440, y: 264, width: 1440, height: 932),
+                                                primaryTop: 1332, height: 33)
+        XCTAssertTrue(bar.contains(CGRect(x: -531, y: 138.5, width: 24, height: 24)))
+        XCTAssertFalse(bar.contains(CGRect(x: 1837, y: 3, width: 24, height: 24)))
+        XCTAssertFalse(bar.contains(CGRect(x: -531, y: 200, width: 24, height: 24)))
     }
 
     func testHiddenOrderUsesDraggedPositionsAndSkipsAmbiguousItems() {
@@ -175,6 +214,29 @@ final class NativeVisibilityTests: XCTestCase {
 
 @MainActor
 final class SettingsStoreTests: XCTestCase {
+    func testUpgradeGuidePreservesPreferenceAndRunsOnce() {
+        withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            XCTAssertFalse(settings.recordLaunch(version: "1.0.2"))
+            settings.nativeHidingEnabled = true
+            XCTAssertTrue(settings.recordLaunch(version: "1.0.10"))
+            XCTAssertFalse(settings.recordLaunch(version: "1.0.10"))
+            XCTAssertTrue(settings.nativeHidingEnabled)
+            settings.nativeHidingEnabled = false
+            XCTAssertFalse(settings.recordLaunch(version: "1.1.0"))
+            XCTAssertFalse(settings.nativeHidingEnabled)
+        }
+    }
+
+    func testLegacyNativeOptInWithoutVersionHistory() {
+        withDefaults { defaults in
+            let settings = SettingsStore(defaults: defaults)
+            settings.nativeHidingEnabled = true
+            XCTAssertTrue(settings.recordLaunch(version: "1.0.3"))
+            XCTAssertFalse(settings.recordLaunch(version: "1.0.3"))
+        }
+    }
+
     func testDefaults() {
         withDefaults { defaults in
             let settings = SettingsStore(defaults: defaults)
@@ -277,6 +339,25 @@ final class AutoCollapseSchedulerTests: XCTestCase {
         XCTAssertTrue(released())
         XCTAssertEqual(scheduled.count, 1)
         scheduled.forEach { $0.perform() }
+    }
+
+    func testNativeAccessRecoveryRestoresOnceAndStopsWhenDisabled() {
+        var scheduled: [(Double, DispatchWorkItem)] = []
+        let recovery = NativeAccessRecovery(scheduler: AutoCollapseScheduler { scheduled.append(($0, $1)) })
+        var checks = 0
+        var restores = 0
+        recovery.start(available: { checks += 1; return checks > 60 }) { restores += 1 }
+        for _ in 0..<60 { scheduled.last?.1.perform() }
+        XCTAssertEqual(scheduled.last?.0, 15)
+        XCTAssertEqual(restores, 0)
+        scheduled.last?.1.perform()
+        scheduled.last?.1.perform()
+        XCTAssertEqual(restores, 1)
+        XCTAssertEqual(scheduled.count, 61)
+        recovery.start(available: { true }) { restores += 1 }
+        recovery.cancel()
+        scheduled.last?.1.perform()
+        XCTAssertEqual(restores, 1)
     }
 
     func testSchedulesAtRequestedDelayAndRunsOnce() {
@@ -955,7 +1036,7 @@ final class SettingsPanelControllerTests: XCTestCase {
         let pipe = Pipe()
         let expected: [SettingsPanelSession.Message] = [
             .preferences(autoCollapse: false, seconds: 6, arrow: "double", divider: true),
-            .reset, .native(true), .native(false), .menuBarSettings, .quit
+            .reset, .checkForUpdates, .native(true), .native(false), .menuBarSettings, .quit
         ]
         let data = try expected.reduce(into: Data()) { $0.append(try $1.encodedLine()) }
         try pipe.fileHandleForWriting.write(contentsOf: data.prefix(4))

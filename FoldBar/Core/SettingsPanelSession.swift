@@ -6,7 +6,7 @@ final class SettingsPanelSession {
     enum Message: Codable, Equatable {
         case preferences(autoCollapse: Bool, seconds: Double, arrow: String, divider: Bool)
         case native(Bool)
-        case reset, menuBarSettings, quit
+        case reset, menuBarSettings, checkForUpdates, quit
 
         func encodedLine() throws -> Data {
             var data = try JSONEncoder().encode(self)
@@ -20,11 +20,12 @@ final class SettingsPanelSession {
     private let lifetime = Pipe()
     private var onClose: (() -> Void)?
 
-    init(anchorRect: CGRect, notice: String?, receive: @escaping @MainActor (Message) -> Void,
+    init(anchorRect: CGRect, notice: String?, waitingForAccess: Bool,
+         receive: @escaping @MainActor (Message) -> Void,
          onClose: @escaping @MainActor () -> Void) throws {
         let events = Pipe()
         process.executableURL = Bundle.main.executableURL?.resolvingSymlinksInPath()
-        process.arguments = [Self.argument, NSStringFromRect(anchorRect), notice ?? ""]
+        process.arguments = [Self.argument, NSStringFromRect(anchorRect), notice ?? "", String(waitingForAccess)]
         process.standardInput = lifetime
         process.standardOutput = events
         self.onClose = onClose
@@ -63,7 +64,7 @@ final class SettingsPanelSession {
     }
 
     static func makePanel() throws -> SettingsPanelController {
-        guard CommandLine.arguments.count == 4,
+        guard CommandLine.arguments.count == 5, let waitingForAccess = Bool(CommandLine.arguments[4]),
               let parent = NSRunningApplication(processIdentifier: getppid())?.executableURL,
               parent.resolvingSymlinksInPath() == Bundle.main.executableURL?.resolvingSymlinksInPath() else {
             throw CocoaError(.executableNotLoadable)
@@ -76,6 +77,7 @@ final class SettingsPanelSession {
             settingsChanged: { send(.preferences(autoCollapse: $0, seconds: $1, arrow: $2, divider: $3)) },
             resetPositions: { send(.reset) },
             nativeNotice: notice.isEmpty ? nil : notice,
+            waitingForAccess: waitingForAccess,
             setNativeHiding: { enabled in
                 if enabled, let reason = NativeVisibility.availabilityError(onMissingAccess: { send(.native(true)) }) {
                     return reason
@@ -98,6 +100,7 @@ final class SettingsPanelSession {
             openSystemMenuBarSettings: { send(.menuBarSettings) },
             readLaunchAtLogin: { LaunchAtLoginManager().isEnabled },
             setLaunchAtLogin: { try LaunchAtLoginManager().setEnabled($0) },
+            checkForUpdates: { send(.checkForUpdates) },
             quit: { send(.quit) },
             onClose: { NSApp.terminate(nil) }
         )

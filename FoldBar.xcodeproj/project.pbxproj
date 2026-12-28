@@ -13,6 +13,7 @@
 		079951B9006B02379D6966CB /* SpacerFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3048431170FB709F6A53075 /* SpacerFitter.swift */; };
 		12FE874524A6034A9BDDDA2F /* FBVisibility.m in Sources */ = {isa = PBXBuildFile; fileRef = DCADCD329A5A16C2B849E780 /* FBVisibility.m */; };
 		2A3B79335F4A650A143ACE9F /* SettingsPanelSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C252733087AC6820CA4A9490 /* SettingsPanelSession.swift */; };
+		393CD40BF7443330C122F766 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 829B3E402A6177604EC748C2 /* UpdateChecker.swift */; };
 		3F20A80342D92DEF3EC59916 /* FoldBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 117FC9B5F4789637305748C9 /* FoldBarTests.swift */; };
 		559F2FE0F276B07A41A6D401 /* AutoCollapseScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB14D1D73D1A58C7A695E228 /* AutoCollapseScheduler.swift */; };
 		586FB5AF7158E4D1C800FA43 /* SettingsPanelContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54C9D92C72BCC9197BC41F9 /* SettingsPanelContent.swift */; };
@@ -72,6 +73,7 @@
 		5543E05BF79B531B8D81939C /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		57F1F6CC7E3187F59CD31EC4 /* FoldBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FoldBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6080BB49ADB241BBCFBDDCD0 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		829B3E402A6177604EC748C2 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		98EBC0C580C0AE6B1A258780 /* FBVisibility.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FBVisibility.h; sourceTree = "<group>"; };
 		99589B61231AF5BE6B0435F8 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A21DBA7915B67863E41EA6CB /* FoldBarTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FoldBarTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -140,6 +142,7 @@
 				CB05CE14DF90F7F6E4DFDF42 /* StatusBarController.swift */,
 				2FE35349CF7197F33F290EF8 /* StatusBarIconFactory.swift */,
 				A45808ED9520CFAE99CA5D14 /* SystemIconManager.swift */,
+				829B3E402A6177604EC748C2 /* UpdateChecker.swift */,
 			);
 			name = Core;
 			path = FoldBar/Core;
@@ -295,6 +298,7 @@
 				FDCDA09A56ACD4E25B5F6308 /* StatusBarController.swift in Sources */,
 				9464C9D8FE3A6B11A3C071B3 /* StatusBarIconFactory.swift in Sources */,
 				9A61D5673F9010E469F83B8E /* SystemIconManager.swift in Sources */,
+				393CD40BF7443330C122F766 /* UpdateChecker.swift in Sources */,
 				921845F948D3DD7E6ABA86E7 /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
