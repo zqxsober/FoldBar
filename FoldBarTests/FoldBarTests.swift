@@ -46,16 +46,33 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(verifying.summary, "正在校验安装包完整性…")
     }
 
+    func testUpdateSessionEventEncodingAndDecoding() {
+        let events: [UpdateProgressSession.Event] = [.ready, .checked(available: true), .checked(available: false), .skip("v1.0.9")]
+        for event in events {
+            let line = String(decoding: event.encodedLine(), as: UTF8.self).trimmingCharacters(in: .newlines)
+            XCTAssertEqual(UpdateProgressSession.Event.decode(line), event)
+        }
+        XCTAssertNil(UpdateProgressSession.Event.decode("skip:"))
+        XCTAssertNil(UpdateProgressSession.Event.decode("unknown"))
+    }
+
     @MainActor
     func testUpdateProgressPanelTransitionsAndActions() {
+        let release = GitHubRelease(tagName: "v1.0.9", draft: false, prerelease: false, assets: [])
+        let file = URL(fileURLWithPath: "/tmp/FoldBar-1.0.9-universal.dmg")
+        var started: GitHubRelease?
+        var retried = 0
         var opened: URL?
         var closed = 0
-        let file = URL(fileURLWithPath: "/tmp/FoldBar-1.0.9-universal.dmg")
+
         let panel = UpdateProgressPanel(
-            tagName: "v1.0.9",
-            onCancel: { XCTFail("Ready panel must not invoke cancel") },
+            initialPhase: .checking,
+            onStartDownload: { started = $0 },
+            onSkip: { _ in XCTFail("Unexpected skip") },
+            onRetryCheck: { retried += 1 },
+            onCancel: { XCTFail("Unexpected cancel") },
             onOpenFile: { opened = $0 },
-            onOpenReleasePage: { XCTFail("Ready panel must not open release page") },
+            onOpenReleasePage: { XCTFail("Unexpected release page") },
             onClose: { closed += 1 }
         )
         panel.show()
@@ -65,15 +82,25 @@ final class UpdateCheckerTests: XCTestCase {
         } else {
             XCTAssertTrue(panel.contentView is NSVisualEffectView)
         }
-        XCTAssertEqual(panel.catProgress.mode, .connecting)
+        XCTAssertEqual(panel.catProgress.mode, .checking)
 
-        panel.update(DownloadProgress(received: 1_400_000, expected: 2_800_000, verifying: false))
+        panel.transition(to: .checkFailed)
+        XCTAssertEqual(panel.catProgress.mode, .failed)
+        panel.primaryClicked()
+        XCTAssertEqual(retried, 1)
+
+        panel.transition(to: .available(release, current: "1.0.8"))
+        XCTAssertEqual(panel.catProgress.mode, .available)
+        panel.primaryClicked()
+        XCTAssertEqual(started, release)
+
+        panel.transition(to: .downloading(tagName: "v1.0.9", progress: DownloadProgress(received: 1_400_000, expected: 2_800_000, verifying: false)))
         XCTAssertEqual(panel.catProgress.mode, .downloading(0.5))
 
-        panel.update(DownloadProgress(received: 2_800_000, expected: 2_800_000, verifying: true))
+        panel.transition(to: .downloading(tagName: "v1.0.9", progress: DownloadProgress(received: 2_800_000, expected: 2_800_000, verifying: true)))
         XCTAssertEqual(panel.catProgress.mode, .verifying)
 
-        panel.markReady(file: file)
+        panel.transition(to: .ready(tagName: "v1.0.9", file: file))
         XCTAssertEqual(panel.catProgress.mode, .ready)
         panel.primaryClicked()
         XCTAssertEqual(opened, file)
@@ -81,12 +108,27 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertNil(panel.contentView)
         XCTAssertFalse(AppActivation.isAllowed)
 
-        var cancels = 0
-        let cancelling = UpdateProgressPanel(
-            tagName: "v1.0.9",
-            onCancel: { cancels += 1 },
+        var skippedTag: String?
+        let skipPanel = UpdateProgressPanel(
+            initialPhase: .available(release, current: "1.0.8"),
+            onSkip: { skippedTag = $0 },
             onClose: {}
         )
+        skipPanel.show()
+        skipPanel.skipClicked()
+        XCTAssertEqual(skippedTag, "v1.0.9")
+        XCTAssertFalse(AppActivation.isAllowed)
+
+        var upToDateClosed = 0
+        let upToDate = UpdateProgressPanel(initialPhase: .upToDate(current: "1.0.9"), onClose: { upToDateClosed += 1 })
+        upToDate.show()
+        XCTAssertEqual(upToDate.catProgress.mode, .upToDate)
+        upToDate.primaryClicked()
+        XCTAssertEqual(upToDateClosed, 1)
+        XCTAssertFalse(AppActivation.isAllowed)
+
+        var cancels = 0
+        let cancelling = UpdateProgressPanel(initialPhase: .checking, onCancel: { cancels += 1 }, onClose: {})
         cancelling.show()
         cancelling.cancelOperation(nil)
         cancelling.cancelOperation(nil)
@@ -95,13 +137,11 @@ final class UpdateCheckerTests: XCTestCase {
 
         var openedPage = 0
         let failed = UpdateProgressPanel(
-            tagName: "v1.0.9",
-            onCancel: {},
+            initialPhase: .downloadFailed(tagName: "v1.0.9"),
             onOpenReleasePage: { openedPage += 1 },
             onClose: {}
         )
         failed.show()
-        failed.markFailed()
         XCTAssertEqual(failed.catProgress.mode, .failed)
         failed.primaryClicked()
         XCTAssertEqual(openedPage, 1)
@@ -118,52 +158,63 @@ final class UpdateCheckerTests: XCTestCase {
                            digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
                            size: 2_847_918)]
         )
-        var closed = 0
-        let session = UpdateProgressSession(release: release) { closed += 1 }
-        defer { session.close() }
-        var spawned: Process?
-        session.start(launchProcess: { process in
-            process.environment = ProcessInfo.processInfo.environment.filter {
-                !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("DYLD_")
+        for mode in [UpdateProgressSession.LaunchMode.check(currentVersion: "1.0.9"),
+                     .offer(release: release, currentVersion: "1.0.8", activate: false)] {
+            var closed = 0
+            let session = UpdateProgressSession(mode: mode) { closed += 1 }
+            defer { session.close() }
+            var spawned: Process?
+            session.start(launchProcess: { process in
+                process.environment = ProcessInfo.processInfo.environment.filter {
+                    !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("DYLD_")
+                }
+                spawned = process
+                try process.run()
+            }, fallbackStarter: { _, _, done in
+                XCTFail("Child update window should not fall back when launch succeeds")
+                return UpdateProgressSession.Flow(panel: UpdateProgressPanel(onClose: done))
+            })
+            for _ in 0..<150 where !session.isChildReady {
+                try await Task.sleep(for: .milliseconds(20))
             }
-            spawned = process
-            try process.run()
-        }, fallbackStarter: { _, _ in
-            XCTFail("Child update window should not fall back when launch succeeds")
-            return (UpdateProgressPanel(tagName: "v1.0.9", onCancel: {}, onClose: {}), Task {})
-        })
-        for _ in 0..<150 where !session.isChildReady {
-            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertTrue(session.isChildReady)
+            XCTAssertNil(session.localPanel)
+            session.close()
+            XCTAssertEqual(closed, 1)
+            for _ in 0..<100 where spawned?.isRunning == true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(spawned?.isRunning, false)
         }
-        XCTAssertTrue(session.isChildReady)
-        XCTAssertNil(session.localPanel)
-        session.close()
-        XCTAssertEqual(closed, 1)
-        for _ in 0..<100 where spawned?.isRunning == true {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual(spawned?.isRunning, false)
     }
 
     @MainActor
-    func testUpdateProgressSessionFallsBackOnFailureEarlyExitAndTimeout() async throws {
-        let release = GitHubRelease(
-            tagName: "v1.0.9",
-            draft: false,
-            prerelease: false,
-            assets: [.init(name: "FoldBar-1.0.9-universal.dmg",
-                           digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                           size: 1024)]
-        )
+    func testUpdateProgressSessionEventsAndFallbacks() async throws {
+        var received: [UpdateProgressSession.Event] = []
+        let eventSession = UpdateProgressSession(mode: .check(currentVersion: "1.0.8"), onEvent: { received.append($0) }, onClose: {})
+        eventSession.start(launchProcess: { child in
+            child.executableURL = URL(fileURLWithPath: "/usr/bin/printf")
+            child.arguments = ["ready\\nchecked:true\\nskip:v1.0.9\\n"]
+            try child.run()
+        })
+        for _ in 0..<100 where received.count < 2 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(received, [.checked(available: true), .skip("v1.0.9")])
+
         var fallbacks = 0
-        let makeFallback: @MainActor (GitHubRelease, @escaping @MainActor () -> Void) -> (UpdateProgressPanel, Task<Void, Never>) = { rel, done in
+        let makeFallback: @MainActor (
+            UpdateProgressSession.LaunchMode,
+            @escaping @MainActor (UpdateProgressSession.Event) -> Void,
+            @escaping @MainActor () -> Void
+        ) -> UpdateProgressSession.Flow = { _, _, done in
             fallbacks += 1
-            let panel = UpdateProgressPanel(tagName: rel.tagName, onCancel: {}, onClose: done)
+            let panel = UpdateProgressPanel(onClose: done)
             panel.show()
-            return (panel, Task {})
+            return UpdateProgressSession.Flow(panel: panel)
         }
 
-        let errSession = UpdateProgressSession(release: release) {}
+        let errSession = UpdateProgressSession(mode: .check(currentVersion: "1.0.8"), onClose: {})
         errSession.start(launchProcess: { _ in throw CocoaError(.executableNotLoadable) }, fallbackStarter: makeFallback)
         XCTAssertEqual(fallbacks, 1)
         XCTAssertNotNil(errSession.localPanel)
@@ -171,7 +222,7 @@ final class UpdateCheckerTests: XCTestCase {
 
         for earlyExit in [true, false] {
             let expected = fallbacks + 1
-            let session = UpdateProgressSession(release: release) {}
+            let session = UpdateProgressSession(mode: .check(currentVersion: "1.0.8"), onClose: {})
             session.start(timeoutSeconds: earlyExit ? 5 : 0.1, launchProcess: { child in
                 child.executableURL = URL(fileURLWithPath: earlyExit ? "/usr/bin/false" : "/bin/sleep")
                 child.arguments = earlyExit ? [] : ["5"]

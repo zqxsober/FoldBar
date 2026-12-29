@@ -28,8 +28,8 @@ struct DownloadProgress: Sendable, Equatable {
     }
 }
 
-struct GitHubRelease: Decodable, Sendable {
-    struct Asset: Decodable, Sendable {
+struct GitHubRelease: Decodable, Sendable, Equatable {
+    struct Asset: Decodable, Sendable, Equatable {
         let name: String
         let digest: String?
         let size: Int64?
@@ -249,20 +249,23 @@ private final class DownloadTransfer: NSObject, URLSessionDownloadDelegate, @unc
     }
 }
 
-// Vector running FoldBar black cat progress track (zero bundled image assets).
+// Vector running/prowling FoldBar black cat track (zero bundled image assets).
 @MainActor
 final class CatProgressView: NSView {
     enum Mode: Equatable {
+        case checking
+        case available
         case connecting
         case downloading(Double)
         case verifying
         case ready
+        case upToDate
         case failed
     }
 
-    private(set) var mode: Mode = .connecting
-    private var displayedProgress: CGFloat = 0.08
-    private var targetProgress: CGFloat = 0.08
+    private(set) var mode: Mode = .checking
+    private var displayedProgress: CGFloat = 0.5
+    private var targetProgress: CGFloat = 0.5
     private var phase: CGFloat = 0
     private var timer: Timer?
 
@@ -278,6 +281,14 @@ final class CatProgressView: NSView {
     func setMode(_ newMode: Mode) {
         mode = newMode
         switch newMode {
+        case .checking:
+            displayedProgress = 0.5
+            targetProgress = 0.5
+            startAnimating()
+        case .available:
+            displayedProgress = 0.06
+            targetProgress = 0.06
+            startAnimating()
         case .connecting:
             targetProgress = 0.08
             startAnimating()
@@ -291,6 +302,10 @@ final class CatProgressView: NSView {
         case .ready:
             targetProgress = 1
             displayedProgress = 1
+            stopAnimating()
+        case .upToDate:
+            targetProgress = 0.5
+            displayedProgress = 0.5
             stopAnimating()
         case .failed:
             stopAnimating()
@@ -315,10 +330,15 @@ final class CatProgressView: NSView {
     private func step() {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !reduceMotion {
-            phase += mode == .verifying ? 0.14 : 0.42
+            let speed: CGFloat = (mode == .verifying || mode == .available) ? 0.14 : 0.42
+            phase += speed
             if phase > .pi * 200 { phase -= .pi * 200 }
         }
         switch mode {
+        case .checking:
+            displayedProgress = reduceMotion ? 0.5 : (0.5 + 0.36 * sin(phase * 0.24))
+        case .available:
+            displayedProgress = 0.06
         case .connecting:
             displayedProgress = reduceMotion ? 0.10 : (0.10 + 0.045 * sin(phase * 0.45))
         case .downloading:
@@ -326,7 +346,7 @@ final class CatProgressView: NSView {
             if abs(targetProgress - displayedProgress) < 0.002 { displayedProgress = targetProgress }
         case .verifying, .ready:
             displayedProgress = 1
-        case .failed:
+        case .upToDate, .failed:
             break
         }
         needsDisplay = true
@@ -349,35 +369,63 @@ final class CatProgressView: NSView {
         let minRunX = trackRect.minX + 14 * catScale
         let maxRunX = trackRect.maxX - 11 * catScale
         let catX = minRunX + (maxRunX - minRunX) * clamped
-        let fillWidth = max(trackHeight, min(trackRect.width, catX - trackRect.minX + 4))
-        let fillRect = NSRect(x: trackRect.minX, y: trackRect.minY, width: fillWidth, height: trackHeight)
 
-        cg.saveGState()
-        NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).addClip()
-        let colors: [NSColor]
         switch mode {
-        case .failed:
-            colors = [NSColor.systemRed.withAlphaComponent(0.75), NSColor.systemOrange.withAlphaComponent(0.75)]
-        case .ready:
-            colors = [NSColor(srgbRed: 0.04, green: 0.48, blue: 1, alpha: 1),
-                      NSColor(srgbRed: 0.20, green: 0.76, blue: 0.98, alpha: 1)]
+        case .checking:
+            let pulseW: CGFloat = 88
+            let pulseX = trackRect.minX + (trackRect.width - pulseW) * clamped
+            let pulseRect = NSRect(x: pulseX, y: trackRect.minY, width: pulseW, height: trackHeight)
+            cg.saveGState()
+            NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).addClip()
+            NSGradient(colors: [
+                NSColor.systemBlue.withAlphaComponent(0),
+                NSColor.systemBlue.withAlphaComponent(0.85),
+                NSColor(srgbRed: 0.22, green: 0.72, blue: 1, alpha: 0.95),
+                NSColor.systemBlue.withAlphaComponent(0),
+            ])?.draw(in: pulseRect, angle: 0)
+            cg.restoreGState()
+        case .upToDate:
+            cg.saveGState()
+            NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).addClip()
+            NSGradient(colors: [
+                NSColor(srgbRed: 0.16, green: 0.72, blue: 0.42, alpha: 0.88),
+                NSColor(srgbRed: 0.20, green: 0.78, blue: 0.56, alpha: 0.92),
+            ])?.draw(in: trackRect, angle: 0)
+            cg.restoreGState()
         default:
-            colors = [NSColor(srgbRed: 0.04, green: 0.48, blue: 1, alpha: 1),
-                      NSColor(srgbRed: 0.22, green: 0.72, blue: 1, alpha: 1)]
+            let fillWidth = max(trackHeight, min(trackRect.width, catX - trackRect.minX + 4))
+            let fillRect = NSRect(x: trackRect.minX, y: trackRect.minY, width: fillWidth, height: trackHeight)
+            cg.saveGState()
+            NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).addClip()
+            let colors: [NSColor]
+            switch mode {
+            case .failed:
+                colors = [NSColor.systemRed.withAlphaComponent(0.75), NSColor.systemOrange.withAlphaComponent(0.75)]
+            case .ready:
+                colors = [NSColor(srgbRed: 0.04, green: 0.48, blue: 1, alpha: 1),
+                          NSColor(srgbRed: 0.20, green: 0.76, blue: 0.98, alpha: 1)]
+            default:
+                colors = [NSColor(srgbRed: 0.04, green: 0.48, blue: 1, alpha: 1),
+                          NSColor(srgbRed: 0.22, green: 0.72, blue: 1, alpha: 1)]
+            }
+            NSGradient(colors: colors)?.draw(in: fillRect, angle: 0)
+            cg.restoreGState()
         }
-        NSGradient(colors: colors)?.draw(in: fillRect, angle: 0)
-        cg.restoreGState()
 
-        let sitting = mode == .verifying || mode == .ready || mode == .failed
-        if !sitting && clamped > 0.08 && !reduceMotion {
-            for (index, dx) in [(0, CGFloat(18)), (1, CGFloat(26)), (2, CGFloat(33))] {
-                let px = catX - dx * catScale
-                guard px > trackRect.minX + 4 else { continue }
-                let alpha = CGFloat(0.55 - Double(index) * 0.16)
-                let dotR = CGFloat(2.2 - Double(index) * 0.45) * catScale
-                let py = trackRect.minY - 4.0 * catScale - sin(phase + CGFloat(index)) * 1.1
-                NSColor(srgbRed: 0.15, green: 0.64, blue: 1, alpha: alpha).setFill()
-                NSBezierPath(ovalIn: NSRect(x: px - dotR, y: py - dotR, width: dotR * 2, height: dotR * 2)).fill()
+        let sitting = mode == .available || mode == .verifying || mode == .ready || mode == .upToDate || mode == .failed
+        let facingLeft = mode == .checking && !reduceMotion && cos(phase * 0.24) < 0
+
+        if mode == .downloading(0) || { if case .downloading = mode { return true }; return false }() || mode == .connecting {
+            if !sitting && clamped > 0.08 && !reduceMotion {
+                for (index, dx) in [(0, CGFloat(18)), (1, CGFloat(26)), (2, CGFloat(33))] {
+                    let px = catX - dx * catScale
+                    guard px > trackRect.minX + 4 else { continue }
+                    let alpha = CGFloat(0.55 - Double(index) * 0.16)
+                    let dotR = CGFloat(2.2 - Double(index) * 0.45) * catScale
+                    let py = trackRect.minY - 4.0 * catScale - sin(phase + CGFloat(index)) * 1.1
+                    NSColor(srgbRed: 0.15, green: 0.64, blue: 1, alpha: alpha).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: px - dotR, y: py - dotR, width: dotR * 2, height: dotR * 2)).fill()
+                }
             }
         }
 
@@ -387,6 +435,7 @@ final class CatProgressView: NSView {
             scale: catScale,
             phase: reduceMotion ? 0 : phase,
             sitting: sitting,
+            facingLeft: facingLeft,
             darkMode: isDark
         )
     }
@@ -397,13 +446,14 @@ final class CatProgressView: NSView {
         scale s: CGFloat,
         phase: CGFloat,
         sitting: Bool,
+        facingLeft: Bool,
         darkMode: Bool
     ) {
         cg.saveGState()
         let stride = sitting ? 0 : sin(phase)
         let bounce = sitting ? 0 : -abs(sin(phase)) * 2.1 * s
         cg.translateBy(x: footCenter.x, y: footCenter.y + bounce)
-        cg.scaleBy(x: s, y: s)
+        cg.scaleBy(x: facingLeft ? -s : s, y: s)
 
         let fur = NSColor(srgbRed: 0.12, green: 0.13, blue: 0.16, alpha: 1)
         let furSheen = NSColor(srgbRed: 0.26, green: 0.28, blue: 0.34, alpha: 0.45)
@@ -412,7 +462,7 @@ final class CatProgressView: NSView {
         let pupil = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1)
 
         // Tail
-        let tailWag = sitting ? sin(phase) * 1.4 : cos(phase) * 2.8
+        let tailWag = sitting ? sin(phase) * 1.5 : cos(phase) * 2.8
         let tail = NSBezierPath()
         tail.move(to: NSPoint(x: -9.5, y: -7.5))
         tail.curve(to: NSPoint(x: -16.5, y: -15.5 + tailWag),
@@ -522,16 +572,22 @@ final class CatProgressView: NSView {
     }
 }
 
-// Centered borderless Liquid Glass floating card (Option C) unifying download, verify, ready, and failure.
+// Centered borderless Liquid Glass floating card unifying check, offer, download, verify, ready, and errors.
 @MainActor
 final class UpdateProgressPanel: NSPanel {
     enum Phase: Equatable {
-        case downloading(DownloadProgress)
-        case ready(URL)
-        case failed
+        case checking
+        case available(GitHubRelease, current: String)
+        case upToDate(current: String)
+        case checkFailed
+        case downloading(tagName: String, progress: DownloadProgress)
+        case ready(tagName: String, file: URL)
+        case downloadFailed(tagName: String)
     }
 
-    private let tagName: String
+    private var onStartDownload: (@MainActor (GitHubRelease) -> Void)?
+    private var onSkip: (@MainActor (String) -> Void)?
+    private var onRetryCheck: (@MainActor () -> Void)?
     private var onCancel: (@MainActor () -> Void)?
     private var onOpenFile: (@MainActor (URL) -> Void)?
     private var onOpenReleasePage: (@MainActor () -> Void)?
@@ -541,15 +597,20 @@ final class UpdateProgressPanel: NSPanel {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let percentLabel = NSTextField(labelWithString: "")
+    private let versionBadge = VersionBadgeView()
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let guideLabel = NSTextField(labelWithString: "")
     private(set) var catProgress = CatProgressView(frame: .zero)
+    private let skipButton = NSButton(title: "跳过此版本", target: nil, action: nil)
     private let primaryButton = PillButton()
     private let secondaryButton = PillButton()
 
     init(
-        tagName: String,
-        onCancel: @escaping @MainActor () -> Void,
+        initialPhase: Phase = .checking,
+        onStartDownload: @escaping @MainActor (GitHubRelease) -> Void = { _ in },
+        onSkip: @escaping @MainActor (String) -> Void = { _ in },
+        onRetryCheck: @escaping @MainActor () -> Void = {},
+        onCancel: @escaping @MainActor () -> Void = {},
         onOpenFile: @escaping @MainActor (URL) -> Void = { file in
             if !NSWorkspace.shared.open(file) {
                 NSWorkspace.shared.activateFileViewerSelecting([file])
@@ -560,12 +621,14 @@ final class UpdateProgressPanel: NSPanel {
         },
         onClose: @escaping @MainActor () -> Void
     ) {
-        self.tagName = tagName
+        self.phase = initialPhase
+        self.onStartDownload = onStartDownload
+        self.onSkip = onSkip
+        self.onRetryCheck = onRetryCheck
         self.onCancel = onCancel
         self.onOpenFile = onOpenFile
         self.onOpenReleasePage = onOpenReleasePage
         self.onClose = onClose
-        self.phase = .downloading(DownloadProgress(received: 0, expected: nil, verifying: false))
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 356, height: 178),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -612,7 +675,7 @@ final class UpdateProgressPanel: NSPanel {
             material.subviews = [container]
         }
 
-        apply(phase: phase)
+        apply(phase: initialPhase)
         center()
     }
 
@@ -623,14 +686,19 @@ final class UpdateProgressPanel: NSPanel {
 
         titleLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
         titleLabel.textColor = .labelColor
-        titleLabel.frame = NSRect(x: 20, y: 18, width: 258, height: 20)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.frame = NSRect(x: 20, y: 18, width: 244, height: 20)
         view.addSubview(titleLabel)
 
         percentLabel.font = .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold)
         percentLabel.textColor = .systemBlue
         percentLabel.alignment = .right
-        percentLabel.frame = NSRect(x: 276, y: 19, width: 60, height: 18)
+        percentLabel.frame = NSRect(x: 266, y: 19, width: 70, height: 18)
         view.addSubview(percentLabel)
+
+        versionBadge.frame = NSRect(x: 262, y: 18, width: 74, height: 20)
+        versionBadge.isHidden = true
+        view.addSubview(versionBadge)
 
         subtitleLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         subtitleLabel.textColor = .secondaryLabelColor
@@ -646,6 +714,17 @@ final class UpdateProgressPanel: NSPanel {
         guideLabel.lineBreakMode = .byTruncatingTail
         guideLabel.frame = NSRect(x: 20, y: 108, width: 316, height: 16)
         view.addSubview(guideLabel)
+
+        skipButton.isBordered = false
+        skipButton.target = self
+        skipButton.action = #selector(skipClicked)
+        skipButton.attributedTitle = NSAttributedString(string: "跳过此版本", attributes: [
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        ])
+        skipButton.frame = NSRect(x: 16, y: 134, width: 74, height: 28)
+        skipButton.isHidden = true
+        view.addSubview(skipButton)
 
         primaryButton.target = self
         primaryButton.action = #selector(primaryClicked)
@@ -663,44 +742,93 @@ final class UpdateProgressPanel: NSPanel {
         return view
     }
 
-    func show() {
-        if !holdsActivation {
-            holdsActivation = true
-            AppActivation.begin()
+    func show(activate: Bool = true) {
+        if activate {
+            if !holdsActivation {
+                holdsActivation = true
+                AppActivation.begin()
+            } else {
+                NSApp.activate()
+            }
+            makeKeyAndOrderFront(nil)
         } else {
-            NSApp.activate()
+            orderFrontRegardless()
         }
-        makeKeyAndOrderFront(nil)
     }
 
-    func update(_ progress: DownloadProgress) {
-        apply(phase: .downloading(progress))
-    }
-
-    func markReady(file: URL) {
-        apply(phase: .ready(file))
-        NSApp.activate()
-        makeKeyAndOrderFront(nil)
-    }
-
-    func markFailed() {
-        apply(phase: .failed)
-        NSApp.activate()
-        makeKeyAndOrderFront(nil)
+    func transition(to newPhase: Phase, activate: Bool = false) {
+        apply(phase: newPhase)
+        if activate {
+            show(activate: true)
+        }
     }
 
     private func apply(phase newPhase: Phase) {
         phase = newPhase
+        percentLabel.isHidden = true
+        versionBadge.isHidden = true
+        guideLabel.isHidden = true
+        skipButton.isHidden = true
+        primaryButton.isHidden = true
+        primaryButton.keyEquivalent = ""
+        secondaryButton.isHidden = true
+        secondaryButton.keyEquivalent = "\u{1b}"
+
         switch newPhase {
-        case let .downloading(progress):
+        case .checking:
+            titleLabel.stringValue = "正在检查更新…"
+            subtitleLabel.stringValue = "正在连接 GitHub 获取最新版本"
+            subtitleLabel.textColor = .secondaryLabelColor
+            catProgress.setMode(.checking)
+            secondaryButton.isHidden = false
+            secondaryButton.setLabel("取消")
+            secondaryButton.frame = NSRect(x: 270, y: 134, width: 66, height: 28)
+
+        case let .available(release, current):
+            titleLabel.stringValue = "发现 FoldBar \(release.tagName)"
+            versionBadge.setText("当前 v\(current)")
+            versionBadge.isHidden = false
+            subtitleLabel.stringValue = "可继续使用当前版本，或立即下载新版安装包。"
+            subtitleLabel.textColor = .secondaryLabelColor
+            catProgress.setMode(.available)
+            skipButton.isHidden = false
+            primaryButton.isHidden = false
+            primaryButton.setLabel("下载安装包")
+            primaryButton.keyEquivalent = "\r"
+            primaryButton.frame = NSRect(x: 164, y: 134, width: 92, height: 28)
+            secondaryButton.isHidden = false
+            secondaryButton.setLabel("稍后提醒")
+            secondaryButton.frame = NSRect(x: 264, y: 134, width: 72, height: 28)
+
+        case let .upToDate(current):
+            titleLabel.stringValue = "已是最新版本"
+            subtitleLabel.stringValue = "当前版本 FoldBar v\(current) 已是最新"
+            subtitleLabel.textColor = .systemGreen
+            catProgress.setMode(.upToDate)
+            primaryButton.isHidden = false
+            primaryButton.setLabel("好")
+            primaryButton.keyEquivalent = "\r"
+            primaryButton.frame = NSRect(x: 270, y: 134, width: 66, height: 28)
+
+        case .checkFailed:
+            titleLabel.stringValue = "检查更新失败"
+            subtitleLabel.stringValue = "暂时无法获取 GitHub 发布信息，请稍后重试。"
+            subtitleLabel.textColor = .secondaryLabelColor
+            catProgress.setMode(.failed)
+            primaryButton.isHidden = false
+            primaryButton.setLabel("重试")
+            primaryButton.keyEquivalent = "\r"
+            primaryButton.frame = NSRect(x: 194, y: 134, width: 66, height: 28)
+            secondaryButton.isHidden = false
+            secondaryButton.setLabel("关闭")
+            secondaryButton.frame = NSRect(x: 268, y: 134, width: 68, height: 28)
+
+        case let .downloading(tagName, progress):
             titleLabel.stringValue = progress.verifying ? "正在校验 FoldBar \(tagName)" : "正在下载 FoldBar \(tagName)"
             percentLabel.stringValue = progress.percentText
+            percentLabel.isHidden = progress.percentText.isEmpty
             subtitleLabel.stringValue = progress.summary
             subtitleLabel.textColor = .secondaryLabelColor
-            guideLabel.stringValue = ""
-            guideLabel.isHidden = true
-            primaryButton.isHidden = true
-            primaryButton.keyEquivalent = ""
             secondaryButton.isHidden = false
             secondaryButton.setLabel("取消")
             secondaryButton.frame = NSRect(x: 270, y: 134, width: 66, height: 28)
@@ -713,9 +841,9 @@ final class UpdateProgressPanel: NSPanel {
             } else {
                 catProgress.setMode(.connecting)
             }
-        case .ready:
+
+        case let .ready(tagName, _):
             titleLabel.stringValue = "FoldBar \(tagName) 已就绪"
-            percentLabel.stringValue = ""
             subtitleLabel.stringValue = "SHA-256 校验通过"
             subtitleLabel.textColor = .systemGreen
             guideLabel.stringValue = "打开镜像后退出 FoldBar，将新版拖入「应用程序」。"
@@ -728,13 +856,11 @@ final class UpdateProgressPanel: NSPanel {
             secondaryButton.isHidden = false
             secondaryButton.setLabel("稍后安装")
             secondaryButton.frame = NSRect(x: 264, y: 134, width: 72, height: 28)
-        case .failed:
+
+        case .downloadFailed:
             titleLabel.stringValue = "下载或校验失败"
-            percentLabel.stringValue = ""
             subtitleLabel.stringValue = "当前版本未改动，可前往 GitHub 查看正式版安装包。"
             subtitleLabel.textColor = .secondaryLabelColor
-            guideLabel.stringValue = ""
-            guideLabel.isHidden = true
             catProgress.setMode(.failed)
             primaryButton.isHidden = false
             primaryButton.setLabel("查看发布页")
@@ -750,29 +876,42 @@ final class UpdateProgressPanel: NSPanel {
         secondaryClicked()
     }
 
+    @objc func skipClicked() {
+        guard case let .available(release, _) = phase else { return }
+        let skip = onSkip
+        closeAndRelease()
+        skip?(release.tagName)
+    }
+
     @objc func primaryClicked() {
         switch phase {
-        case let .ready(file):
+        case let .available(release, _):
+            onStartDownload?(release)
+        case .upToDate:
+            closeAndRelease()
+        case .checkFailed:
+            onRetryCheck?()
+        case let .ready(_, file):
             let openFile = onOpenFile
             closeAndRelease()
             openFile?(file)
-        case .failed:
+        case .downloadFailed:
             let openPage = onOpenReleasePage
             closeAndRelease()
             openPage?()
-        case .downloading:
+        case .checking, .downloading:
             break
         }
     }
 
     @objc func secondaryClicked() {
         switch phase {
-        case .downloading:
+        case .checking, .downloading:
             let cancel = onCancel
             onCancel = nil
             cancel?()
             closeAndRelease()
-        case .ready, .failed:
+        case .available, .upToDate, .checkFailed, .ready, .downloadFailed:
             closeAndRelease()
         }
     }
@@ -780,6 +919,9 @@ final class UpdateProgressPanel: NSPanel {
     func closeAndRelease() {
         guard let finish = onClose else { return }
         onClose = nil
+        onStartDownload = nil
+        onSkip = nil
+        onRetryCheck = nil
         onCancel = nil
         onOpenFile = nil
         onOpenReleasePage = nil
@@ -796,6 +938,41 @@ final class UpdateProgressPanel: NSPanel {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+private final class VersionBadgeView: NSView {
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        label.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        addSubview(label)
+        updateStyle()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setText(_ text: String) {
+        label.stringValue = text
+        label.sizeToFit()
+        let targetW = max(62, ceil(label.frame.width) + 14)
+        frame = NSRect(x: 336 - targetW, y: frame.origin.y, width: targetW, height: frame.height)
+        label.frame = NSRect(x: 0, y: (bounds.height - label.frame.height) / 2, width: bounds.width, height: label.frame.height)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateStyle()
+    }
+
+    private func updateStyle() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.cornerRadius = 10
+        layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.06)).cgColor
+    }
 }
 
 private final class PillButton: NSButton {
@@ -841,12 +1018,43 @@ private final class PillButton: NSButton {
     }
 }
 
-// Host the update download + Liquid Glass card in a short-lived child process so
-// downloads, Metal glass rendering, and CryptoKit never stay resident in the main daemon.
+// Host the entire interactive update lifecycle (check -> offer -> download -> verify -> ready)
+// in a short-lived child process so the main daemon stays free of Liquid Glass / NSAlert caches.
 @MainActor
 final class UpdateProgressSession {
+    enum LaunchMode: Equatable {
+        case check(currentVersion: String)
+        case offer(release: GitHubRelease, currentVersion: String, activate: Bool)
+    }
+
+    enum Event: Equatable {
+        case ready
+        case checked(available: Bool)
+        case skip(String)
+
+        func encodedLine() -> Data {
+            let text: String
+            switch self {
+            case .ready: text = "ready"
+            case let .checked(available): text = "checked:\(available)"
+            case let .skip(tag): text = "skip:\(tag)"
+            }
+            return Data((text + "\n").utf8)
+        }
+
+        static func decode(_ line: String) -> Event? {
+            if line == "ready" { return .ready }
+            if line == "checked:true" { return .checked(available: true) }
+            if line == "checked:false" { return .checked(available: false) }
+            if line.hasPrefix("skip:") {
+                let tag = String(line.dropFirst("skip:".count))
+                return tag.isEmpty ? nil : .skip(tag)
+            }
+            return nil
+        }
+    }
+
     static let argument = "--foldbar-update"
-    private static let readyLine = "ready"
 
     static var isUpdateProcess: Bool {
         CommandLine.arguments.dropFirst().first == argument
@@ -857,31 +1065,46 @@ final class UpdateProgressSession {
     private let process = Process()
     private let lifetime = Pipe()
     private let timeout = AutoCollapseScheduler()
-    private let release: GitHubRelease
+    private let mode: LaunchMode
+    private let onEvent: @MainActor (Event) -> Void
     private let onClose: @MainActor () -> Void
     private var state = State.starting
-    private var localTask: Task<Void, Never>?
-    private(set) var localPanel: UpdateProgressPanel?
+    private var localFlow: Flow?
+    var localPanel: UpdateProgressPanel? { localFlow?.panel }
     var isChildReady: Bool { state == .ready }
     var isOpen: Bool { state != .closed }
 
-    init(release: GitHubRelease, onClose: @escaping @MainActor () -> Void) {
-        self.release = release
+    init(
+        mode: LaunchMode,
+        onEvent: @escaping @MainActor (Event) -> Void = { _ in },
+        onClose: @escaping @MainActor () -> Void
+    ) {
+        self.mode = mode
+        self.onEvent = onEvent
         self.onClose = onClose
     }
 
     func start(
         timeoutSeconds: Double = 3,
         launchProcess: (Process) throws -> Void = { try $0.run() },
-        fallbackStarter: (@MainActor (GitHubRelease, @escaping @MainActor () -> Void) -> (UpdateProgressPanel, Task<Void, Never>))? = nil
+        fallbackStarter: (@MainActor (LaunchMode, @escaping @MainActor (Event) -> Void, @escaping @MainActor () -> Void) -> Flow)? = nil
     ) {
-        guard let asset = try? release.universalAsset() else {
-            showFallback(reason: "missing universal asset metadata", starter: fallbackStarter)
-            return
+        let arguments: [String]
+        switch mode {
+        case let .check(currentVersion):
+            arguments = [Self.argument, "check", currentVersion]
+        case let .offer(release, currentVersion, activate):
+            guard let asset = try? release.universalAsset() else {
+                showFallback(reason: "missing universal asset metadata", starter: fallbackStarter)
+                return
+            }
+            arguments = [Self.argument, "offer", currentVersion, release.tagName, asset.digest,
+                         asset.size.map(String.init) ?? "0", String(activate)]
         }
+
         let events = Pipe()
         process.executableURL = Bundle.main.executableURL?.resolvingSymlinksInPath()
-        process.arguments = [Self.argument, release.tagName, asset.digest, asset.size.map(String.init) ?? "0"]
+        process.arguments = arguments
         process.standardInput = lifetime
         process.standardOutput = events
         do {
@@ -898,10 +1121,12 @@ final class UpdateProgressSession {
             defer { try? output.close() }
             do {
                 for try await line in output.bytes.lines {
-                    guard let self else { break }
-                    if line == Self.readyLine, self.state == .starting {
+                    guard let self, let event = Event.decode(line) else { continue }
+                    if event == .ready, self.state == .starting {
                         self.state = .ready
                         self.timeout.cancel()
+                    } else if self.state == .ready {
+                        self.onEvent(event)
                     }
                 }
             } catch {
@@ -921,7 +1146,7 @@ final class UpdateProgressSession {
 
     func bringToFront() {
         if let localPanel {
-            localPanel.show()
+            localPanel.show(activate: true)
             return
         }
         guard state == .ready, process.isRunning else { return }
@@ -930,7 +1155,7 @@ final class UpdateProgressSession {
 
     private func showFallback(
         reason: String,
-        starter: (@MainActor (GitHubRelease, @escaping @MainActor () -> Void) -> (UpdateProgressPanel, Task<Void, Never>))?
+        starter: (@MainActor (LaunchMode, @escaping @MainActor (Event) -> Void, @escaping @MainActor () -> Void) -> Flow)?
     ) {
         guard state == .starting else { return }
         state = .local
@@ -939,9 +1164,7 @@ final class UpdateProgressSession {
         if process.isRunning { process.terminate() }
         NSLog("FoldBar: opening update window in process: %@", reason)
         let make = starter ?? Self.startInProcess
-        let (panel, task) = make(release) { [weak self] in self?.close() }
-        localPanel = panel
-        localTask = task
+        localFlow = make(mode, onEvent) { [weak self] in self?.close() }
     }
 
     func close() {
@@ -951,85 +1174,187 @@ final class UpdateProgressSession {
         timeout.cancel()
         if previous != .local { try? lifetime.fileHandleForWriting.close() }
         if previous == .starting && process.isRunning { process.terminate() }
-        localTask?.cancel()
-        localTask = nil
-        localPanel?.closeAndRelease()
-        localPanel = nil
+        localFlow?.cancelAndClose()
+        localFlow = nil
         onClose()
     }
 
+    @MainActor
+    final class Flow {
+        let panel: UpdateProgressPanel
+        private var currentTask: Task<Void, Never>?
+
+        init(panel: UpdateProgressPanel) {
+            self.panel = panel
+        }
+
+        func setTask(_ task: Task<Void, Never>) {
+            currentTask?.cancel()
+            currentTask = task
+        }
+
+        func cancelTask() {
+            currentTask?.cancel()
+            currentTask = nil
+        }
+
+        func cancelAndClose() {
+            cancelTask()
+            panel.closeAndRelease()
+        }
+    }
+
     static func startInProcess(
-        release: GitHubRelease,
+        mode: LaunchMode,
+        send: @escaping @MainActor (Event) -> Void,
         onClose: @escaping @MainActor () -> Void
-    ) -> (UpdateProgressPanel, Task<Void, Never>) {
-        var downloadTask: Task<Void, Never>?
+    ) -> Flow {
+        var holder: Flow?
+
+        func beginDownload(_ release: GitHubRelease, on panel: UpdateProgressPanel) {
+            let expected = (try? release.universalAsset())?.size
+            panel.transition(to: .downloading(
+                tagName: release.tagName,
+                progress: DownloadProgress(received: 0, expected: expected, verifying: false)
+            ))
+            let task = Task { @MainActor [weak panel] in
+                do {
+                    let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
+                                                             appropriateFor: nil, create: true)
+                    let targetPanel = panel
+                    let file = try await release.download(to: folder) { [weak targetPanel] progress in
+                        Task { @MainActor in
+                            targetPanel?.transition(to: .downloading(tagName: release.tagName, progress: progress))
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    panel?.transition(to: .ready(tagName: release.tagName, file: file), activate: true)
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .cancelled {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    panel?.transition(to: .downloadFailed(tagName: release.tagName), activate: true)
+                }
+            }
+            holder?.setTask(task)
+        }
+
+        func beginCheck(currentVersion: String, on panel: UpdateProgressPanel) {
+            panel.transition(to: .checking)
+            let task = Task { @MainActor [weak panel] in
+                do {
+                    let release = try await GitHubRelease.latest()
+                    guard !Task.isCancelled else { return }
+                    let available = try release.isUpdate(current: currentVersion, skipped: nil)
+                    send(.checked(available: available))
+                    if available {
+                        panel?.transition(to: .available(release, current: currentVersion))
+                    } else {
+                        panel?.transition(to: .upToDate(current: currentVersion))
+                    }
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .cancelled {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    panel?.transition(to: .checkFailed)
+                }
+            }
+            holder?.setTask(task)
+        }
+
+        let initialPhase: UpdateProgressPanel.Phase
+        let shouldActivate: Bool
+        switch mode {
+        case .check:
+            initialPhase = .checking
+            shouldActivate = true
+        case let .offer(release, currentVersion, activate):
+            initialPhase = .available(release, current: currentVersion)
+            shouldActivate = activate
+        }
+
         let panel = UpdateProgressPanel(
-            tagName: release.tagName,
-            onCancel: { downloadTask?.cancel() },
+            initialPhase: initialPhase,
+            onStartDownload: { release in
+                guard let panel = holder?.panel else { return }
+                beginDownload(release, on: panel)
+            },
+            onSkip: { tag in send(.skip(tag)) },
+            onRetryCheck: {
+                guard case let .check(currentVersion) = mode, let panel = holder?.panel else { return }
+                beginCheck(currentVersion: currentVersion, on: panel)
+            },
+            onCancel: { holder?.cancelTask() },
             onClose: {
-                downloadTask?.cancel()
+                holder?.cancelTask()
                 onClose()
             }
         )
-        panel.show()
-        let task = Task { @MainActor [weak panel] in
-            do {
-                let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
-                                                         appropriateFor: nil, create: true)
-                let targetPanel = panel
-                let file = try await release.download(to: folder) { [weak targetPanel] progress in
-                    Task { @MainActor in targetPanel?.update(progress) }
-                }
-                guard !Task.isCancelled else { return }
-                panel?.markReady(file: file)
-            } catch is CancellationError {
-                return
-            } catch let error as URLError where error.code == .cancelled {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                panel?.markFailed()
-            }
+        let flow = Flow(panel: panel)
+        holder = flow
+        panel.show(activate: shouldActivate)
+
+        if case let .check(currentVersion) = mode {
+            beginCheck(currentVersion: currentVersion, on: panel)
         }
-        downloadTask = task
-        return (panel, task)
+        return flow
     }
 
-    static func showChildPanel() throws -> UpdateProgressPanel {
-        guard CommandLine.arguments.count == 5,
+    static func showChildPanel() throws -> Flow {
+        guard CommandLine.arguments.count >= 4,
               let parent = NSRunningApplication(processIdentifier: getppid())?.executableURL,
               parent.resolvingSymlinksInPath() == Bundle.main.executableURL?.resolvingSymlinksInPath() else {
             throw CocoaError(.executableNotLoadable)
         }
-        let tagName = CommandLine.arguments[2]
-        let digest = CommandLine.arguments[3]
-        let rawSize = Int64(CommandLine.arguments[4]) ?? 0
-        let version = try GitHubRelease.version(tagName).map(String.init).joined(separator: ".")
-        guard digest.hasPrefix("sha256:") else { throw CocoaError(.executableNotLoadable) }
-        let assetName = "FoldBar-\(version)-universal.dmg"
-        let release = GitHubRelease(
-            tagName: tagName,
-            draft: false,
-            prerelease: false,
-            assets: [.init(name: assetName, digest: digest, size: rawSize > 0 ? rawSize : nil)]
-        )
-        let (panel, task) = startInProcess(release: release, onClose: { NSApp.terminate(nil) })
-        // Cancel and exit if parent closes the pipe (e.g. parent quits or crashes) while downloading.
-        FileHandle.standardInput.readabilityHandler = { [weak panel] input in
+        let subcommand = CommandLine.arguments[2]
+        let currentVersion = CommandLine.arguments[3]
+        _ = try GitHubRelease.version(currentVersion)
+
+        let mode: LaunchMode
+        switch subcommand {
+        case "check":
+            guard CommandLine.arguments.count == 4 else { throw CocoaError(.executableNotLoadable) }
+            mode = .check(currentVersion: currentVersion)
+        case "offer":
+            guard CommandLine.arguments.count == 8 else { throw CocoaError(.executableNotLoadable) }
+            let tagName = CommandLine.arguments[4]
+            let digest = CommandLine.arguments[5]
+            let rawSize = Int64(CommandLine.arguments[6]) ?? 0
+            let activate = CommandLine.arguments[7] == "true"
+            let version = try GitHubRelease.version(tagName).map(String.init).joined(separator: ".")
+            guard digest.hasPrefix("sha256:") else { throw CocoaError(.executableNotLoadable) }
+            let release = GitHubRelease(
+                tagName: tagName,
+                draft: false,
+                prerelease: false,
+                assets: [.init(name: "FoldBar-\(version)-universal.dmg", digest: digest, size: rawSize > 0 ? rawSize : nil)]
+            )
+            mode = .offer(release: release, currentVersion: currentVersion, activate: activate)
+        default:
+            throw CocoaError(.executableNotLoadable)
+        }
+
+        let flow = startInProcess(mode: mode, send: { event in
+            try? FileHandle.standardOutput.write(contentsOf: event.encodedLine())
+        }, onClose: {
+            NSApp.terminate(nil)
+        })
+        FileHandle.standardInput.readabilityHandler = { [weak flow] input in
             guard input.availableData.isEmpty else { return }
             input.readabilityHandler = nil
-            DispatchQueue.main.async { [weak panel] in
-                task.cancel()
-                panel?.closeAndRelease()
-            }
+            DispatchQueue.main.async { [weak flow] in flow?.cancelAndClose() }
         }
-        guard panel.isVisible else {
-            task.cancel()
+        guard flow.panel.isVisible else {
+            flow.cancelTask()
             FileHandle.standardInput.readabilityHandler = nil
             throw CocoaError(.executableNotLoadable)
         }
-        try FileHandle.standardOutput.write(contentsOf: Data((readyLine + "\n").utf8))
-        return panel
+        try FileHandle.standardOutput.write(contentsOf: Event.ready.encodedLine())
+        return flow
     }
 }
 
@@ -1040,8 +1365,7 @@ final class UpdateChecker {
     private let skipped = "skippedUpdateTag"
     private(set) var updateAvailable = false
     private var checking = false
-    private var manual = false
-    private var downloadSession: UpdateProgressSession?
+    private var session: UpdateProgressSession?
 
     func start() {
         Task { [weak self] in
@@ -1058,64 +1382,55 @@ final class UpdateChecker {
     }
 
     func check(manually: Bool = false) {
-        if let downloadSession, downloadSession.isOpen {
-            if manually { downloadSession.bringToFront() }
+        if let session, session.isOpen {
+            if manually { session.bringToFront() }
             return
         }
-        manual = manual || manually
+        guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+            return
+        }
+        if manually {
+            startSession(mode: .check(currentVersion: current))
+            return
+        }
         guard !checking else { return }
         checking = true
         Task {
-            defer { checking = false; manual = false }
+            defer { checking = false }
             do {
                 let release = try await GitHubRelease.latest()
-                guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                else { throw URLError(.cannotParseResponse) }
-                let available = try release.isUpdate(current: current, skipped: manual ? nil : defaults.string(forKey: skipped))
+                let available = try release.isUpdate(current: current, skipped: defaults.string(forKey: skipped))
                 updateAvailable = available
                 defaults.set(Date(), forKey: lastCheck)
-                if available {
-                    await offer(release, current: current)
-                } else if manual {
-                    _ = runAlert(alert("已是最新版本", "当前版本为 FoldBar v\(current)。"), activate: true)
+                if available, self.session == nil {
+                    startSession(mode: .offer(release: release, currentVersion: current, activate: false))
                 }
             } catch {
-                if manual { _ = runAlert(alert("检查更新失败", "暂时无法获取 GitHub 发布信息，请稍后重试。"), activate: true) }
+                // Silent on background check failure.
             }
         }
     }
 
-    private func alert(_ title: String, _ message: String) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        return alert
+    private func startSession(mode: UpdateProgressSession.LaunchMode) {
+        let next = UpdateProgressSession(mode: mode, onEvent: { [weak self] event in
+            self?.handleEvent(event)
+        }, onClose: { [weak self] in
+            self?.session = nil
+        })
+        session = next
+        next.start()
     }
 
-    private func runAlert(_ alert: NSAlert, activate: Bool) -> NSApplication.ModalResponse {
-        if activate {
-            return AppActivation.withAllowed { alert.runModal() }
-        }
-        return alert.runModal()
-    }
-
-    private func offer(_ release: GitHubRelease, current: String) async {
-        let prompt = alert("发现 FoldBar \(release.tagName)", "当前版本为 v\(current)。可继续使用当前版本，或下载新版安装包。")
-        prompt.addButton(withTitle: "下载安装包")
-        prompt.addButton(withTitle: "稍后提醒").keyEquivalent = "\u{1b}"
-        prompt.addButton(withTitle: "跳过此版本")
-        switch runAlert(prompt, activate: manual) {
-        case .alertFirstButtonReturn:
-            let session = UpdateProgressSession(release: release) { [weak self] in
-                self?.downloadSession = nil
-            }
-            downloadSession = session
-            session.start()
-        case .alertThirdButtonReturn:
-            updateAvailable = false
-            defaults.set(release.tagName, forKey: skipped)
-        default:
+    private func handleEvent(_ event: UpdateProgressSession.Event) {
+        switch event {
+        case .ready:
             break
+        case let .checked(available):
+            updateAvailable = available
+            defaults.set(Date(), forKey: lastCheck)
+        case let .skip(tag):
+            updateAvailable = false
+            defaults.set(tag, forKey: skipped)
         }
     }
 }

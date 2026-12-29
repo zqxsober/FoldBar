@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var settingsPanel: SettingsPanelController?
     private var launchTipPresenter: LaunchTip.Presenter?
-    private var updatePanel: UpdateProgressPanel?
+    private var updateFlow: UpdateProgressSession.Flow?
     private var instanceLock: FileHandle?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if UpdateProgressSession.isUpdateProcess {
             do {
-                updatePanel = try UpdateProgressSession.showChildPanel()
+                updateFlow = try UpdateProgressSession.showChildPanel()
             } catch {
                 NSLog("FoldBar: could not show update window: %@", error.localizedDescription)
                 NSApp.terminate(nil)
