@@ -6,21 +6,13 @@
 <p align="center">macOS 27　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
 <p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.8">下载 v1.0.8 · Apple 芯片与 Intel 通用版</a></p>
 
-## macOS 27.3 · 一键收起蓝色访问指示器
+![FoldBar 操作示意。单击箭头收起左侧图标及 macOS 27.3 蓝色访问指示器，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
 
-菜单栏里多了一个**蓝色图标和数字**？这是 macOS 27.3 的[系统访问指示器](https://www.macworld.com/article/3289705/apple-has-a-handy-new-menu-bar-icon-in-macos-27-3-heres-what-it-does.html)。点开它，可以查看哪些应用正在或最近访问过键盘、鼠标或其他应用。
+FoldBar 常驻菜单栏，不显示 Dock 图标。v1.0.8 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，折叠前需完成系统授权；旧版用户请注意，从 v1.0.4 起已移除基础模式，macOS 15 和 26 用户请继续使用 [v1.0.3](https://github.com/zqxsober/FoldBar/releases/tag/v1.0.3)。
 
-![macOS 27.3 操作示意。蓝色指示器显示数字 3，展开列表中是微信输入法、ChatGPT 和 ChatGPT Computer Use 的示例访问记录。点击 FoldBar 双箭头后，指示器随左侧图标收起，再次点击后恢复。](docs/foldbar-macos-27-3.gif)
-
-v1.0.8 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，首次使用时请按提示授权。当指示器在箭头左侧时，单击 `>>` 可将它和左侧图标一起收起，单击 `<<` 再展开查看。
-
-**收起图标不会撤销权限，也不会停止应用访问。** 上图中的访问记录为演示数据，实际显示取决于系统版本和菜单栏布局。
+**一键收起 macOS 27.3 蓝色访问指示器**　菜单栏里多了一个**蓝色图标和数字**？这是 macOS 27.3 的[系统访问指示器](https://www.macworld.com/article/3289705/apple-has-a-handy-new-menu-bar-icon-in-macos-27-3-heres-what-it-does.html)，点开可查看哪些应用正在或最近访问过键盘、鼠标或其他应用。当指示器在 FoldBar 箭头左侧时，单击 `>` 可将它和左侧图标一起收起，单击 `<` 再展开查看。**收起图标不会撤销权限，也不会停止应用访问。** 上图为操作示意，实际显示取决于系统版本和菜单栏布局。
 
 ## 快速开始
-
-FoldBar 常驻菜单栏，不显示 Dock 图标。折叠前需完成系统授权。旧版用户请注意，从 v1.0.4 起已移除基础模式，macOS 15 和 26 用户请跳过此更新，继续使用 [v1.0.3](https://github.com/zqxsober/FoldBar/releases/tag/v1.0.3)。
-
-![FoldBar 基础操作示意。单击箭头收起左侧六个图标，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
 
 从 [GitHub Releases](https://github.com/zqxsober/FoldBar/releases/latest) 下载通用版 DMG。升级时先退出旧版，打开镜像，把 FoldBar 拖到「应用程序」，推出镜像后从「应用程序」启动。
 
