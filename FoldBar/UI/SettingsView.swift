@@ -130,7 +130,7 @@ struct SettingsView: View {
 
             if content.waitingForAccess {
                 HStack {
-                    Text("折叠已暂停").foregroundStyle(.secondary)
+                    Text("折叠需要授权").foregroundStyle(.secondary)
                     Spacer()
                     Button("前往授权", action: content.requestAccess)
                 }

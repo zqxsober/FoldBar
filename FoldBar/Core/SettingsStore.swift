@@ -12,6 +12,7 @@ final class SettingsStore {
         static let autoCollapseSeconds = "autoCollapseSeconds"
         static let arrowStyle = "arrowStyle"
         static let lastLaunchVersion = "lastLaunchVersion"
+        static let needsGuide = "needsFirstLaunchGuide"
         static let nativeHidingEnabled = "nativeHidingEnabled"
         static let savedSystemIconStates = "savedSystemIconStates"
     }
@@ -42,11 +43,18 @@ final class SettingsStore {
 
     enum Launch { case first, upgrade, existing }
 
+    var needsGuide: Bool {
+        get { defaults.bool(forKey: Key.needsGuide) }
+        set { defaults.set(newValue, forKey: Key.needsGuide) }
+    }
+
     func recordLaunch(version: String) -> Launch {
         let previous = defaults.string(forKey: Key.lastLaunchVersion)
         defaults.set(version, forKey: Key.lastLaunchVersion)
         guard let previous else {
-            return defaults.bool(forKey: Key.nativeHidingEnabled) ? .upgrade : .first
+            if defaults.bool(forKey: Key.nativeHidingEnabled) { return .upgrade }
+            needsGuide = true
+            return .first
         }
         return version.compare(previous, options: .numeric) == .orderedDescending ? .upgrade : .existing
     }

@@ -53,12 +53,16 @@ final class StatusBarController: NSObject {
     private let accessRecovery = NativeAccessRecovery()
     private var toggleItem: NSStatusItem?
     private var panel: SettingsPanelSession?
+    private let tip = LaunchTip()
+    private let tipDelay = AutoCollapseScheduler()
+    private var silentLogin: Bool
     private var displayLink: CADisplayLink?
     private var renderTransition: ((TimeInterval?) -> Void)?
     private var collapseProgress: CGFloat = 1
     private(set) var isCollapsed = false
 
-    override init() {
+    init(login: Bool) {
+        silentLogin = login
         super.init()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let launch = version.map { settings.recordLaunch(version: $0) } ?? .existing
@@ -75,9 +79,13 @@ final class StatusBarController: NSObject {
         }
         if missingAccess {
             waitForNativeAccess()
-            if launch != .existing {
-                DispatchQueue.main.async { [weak self] in self?.showAccessPrompt(afterUpdate: launch == .upgrade) }
+            if launch != .existing && !login {
+                DispatchQueue.main.async { [weak self] in self?.showAccessPrompt(launch: launch) }
+            } else if !login {
+                scheduleTip(.started)
             }
+        } else if nativeNotice != nil && !login {
+            scheduleTip(.started)
         }
         updates.start()
         NotificationCenter.default.addObserver(
@@ -86,15 +94,39 @@ final class StatusBarController: NSObject {
     }
 
     private func startHiding() {
+        let recovered = waitingForAccess
         waitingForAccess = false
         nativeNotice = nil
         native = NativeVisibility()
         panel?.closeAndRelease()
         updateArrow()
         scheduler.schedule(after: 0.4) { [weak self] in self?.transition(to: true, atLaunch: true) }
+        if let kind = LaunchTip.Kind.startup(login: silentLogin, needsGuide: settings.needsGuide, recovered: recovered) {
+            scheduleTip(kind)
+        }
+    }
+
+    func showReopenTip() {
+        silentLogin = false
+        scheduleTip(settings.needsGuide && native != nil ? .guide : .reopened)
+    }
+
+    private func scheduleTip(_ kind: LaunchTip.Kind) {
+        // Wait for initial menu bar layout and the first automatic collapse.
+        tipDelay.schedule(after: kind == .reopened ? 0.1 : 0.85) { [weak self] in
+            guard let self, let button = self.toggleItem?.button, self.panel == nil else { return }
+            let notice = self.waitingForAccess ? "等待授权 · 右键打开设置" :
+                (self.nativeNotice == nil ? nil : "右键打开设置查看详情")
+            let display = notice == nil ? kind : (kind == .reopened ? kind : .started)
+            if self.tip.show(display, on: button, notice: notice), display == .guide {
+                self.settings.needsGuide = false
+            }
+        }
     }
 
     func releaseNativeHiding() {
+        tipDelay.cancel()
+        tip.dismiss()
         accessRecovery.cancel()
         native?.expand()
     }
@@ -173,18 +205,30 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func showAccessPrompt(afterUpdate: Bool = false) {
+    private func showAccessPrompt(launch: SettingsStore.Launch = .existing) {
         guard waitingForAccess, NativeVisibility.availabilityError() != nil else { return }
         panel?.closeAndRelease()
         NSApp.activate()
         let alert = NSAlert()
-        alert.messageText = afterUpdate ? "FoldBar 已更新，请重新授权" : "折叠图标需要辅助功能授权"
+        let guidance: String
+        let retry = "如果开关已打开但仍未生效，请移除旧记录，再添加 FoldBar。"
+        switch launch {
+        case .first:
+            alert.messageText = "FoldBar 已在菜单栏运行"
+            guidance = "在屏幕顶部找到 FoldBar 箭头，右键单击可打开设置。授权后，左键单击即可折叠或展开图标。"
+        case .upgrade:
+            alert.messageText = "FoldBar 已更新，请重新授权"
+            guidance = "折叠已暂停，重新授权后会自动恢复，无需重启。\(retry)"
+        case .existing:
+            alert.messageText = "授权后即可折叠菜单栏图标"
+            guidance = "授权后会自动启用折叠，无需重启。\(retry)"
+        }
         alert.informativeText = """
-        当前已暂停折叠。授权后自动恢复，无需重启。
+        \(guidance)
 
-        FoldBar 用这项权限读取菜单栏图标的位置。整机授权允许控制 Mac 和所有 App、访问所有数据。请仅向可信版本授权。
+        FoldBar 需要辅助功能权限来读取和调整图标位置。整机授权允许控制 Mac 和所有 App、访问所有数据。请仅向可信版本授权。
 
-        在「隐私与安全 → \(NativeVisibility.accessPaneName)」中查看 FoldBar。列表里没有时，点「＋」添加 /Applications/FoldBar.app。若已开启但未生效，请移除旧记录并重新添加。
+        请在「隐私与安全 → \(NativeVisibility.accessPaneName)」中开启 FoldBar。若列表中没有 FoldBar，点「＋」，从「应用程序」中添加 FoldBar。
         """
         alert.addButton(withTitle: "前往授权")
         alert.addButton(withTitle: "稍后处理").keyEquivalent = "\u{1b}"
@@ -328,6 +372,9 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        silentLogin = false
+        tipDelay.cancel()
+        tip.dismiss()
         let event = NSApp.currentEvent
         if event?.modifierFlags.contains(.command) == true {
             return

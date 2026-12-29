@@ -24,6 +24,7 @@ targets:
       - FoldBar/App
       - FoldBar/Core
       - FoldBar/UI/PanelPositioner.swift
+      - FoldBar/UI/LaunchTip.swift
       - FoldBar/UI/SettingsPanelController.swift
       - FoldBar/UI/SettingsPanelContent.swift
       - FoldBar/UI/SettingsView.swift

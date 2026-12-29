@@ -25,6 +25,20 @@ final class UpdateCheckerTests: XCTestCase {
 
 @MainActor
 final class AppInstanceTests: XCTestCase {
+    func testLaunchTipPolicy() {
+        let event = NSAppleEventDescriptor(eventClass: kCoreEventClass, eventID: kAEOpenApplication,
+                                           targetDescriptor: nil, returnID: -1, transactionID: 0)
+        XCTAssertFalse(AppDelegate.isLoginLaunch(event))
+        event.setParam(NSAppleEventDescriptor(enumCode: keyAELaunchedAsLogInItem), forKeyword: keyAEPropData)
+        XCTAssertTrue(AppDelegate.isLoginLaunch(event))
+        XCTAssertNil(LaunchTip.Kind.startup(login: true, needsGuide: true, recovered: true))
+        XCTAssertEqual(LaunchTip.Kind.startup(login: false, needsGuide: true, recovered: true), .guide)
+        XCTAssertEqual(LaunchTip.Kind.startup(login: false, needsGuide: false, recovered: true), .restored)
+        XCTAssertEqual(LaunchTip.Kind.startup(login: false, needsGuide: false, recovered: false), .started)
+        XCTAssertEqual(LaunchTip.Kind.guide.duration, 8)
+        XCTAssertEqual(LaunchTip.Kind.reopened.duration, 3)
+    }
+
     func testOnlyOneInstanceCanOwnStatusItemsUntilExit() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -219,7 +233,10 @@ final class SettingsStoreTests: XCTestCase {
             let settings = SettingsStore(defaults: defaults)
             defaults.set(false, forKey: "nativeHidingEnabled")
             XCTAssertEqual(settings.recordLaunch(version: "1.0.2"), .first)
+            XCTAssertTrue(SettingsStore(defaults: defaults).needsGuide)
+            settings.needsGuide = false
             XCTAssertEqual(settings.recordLaunch(version: "1.0.10"), .upgrade)
+            XCTAssertFalse(settings.needsGuide)
             XCTAssertEqual(settings.recordLaunch(version: "1.0.10"), .existing)
         }
     }

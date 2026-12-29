@@ -25,7 +25,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         instanceLock = lock
-        statusBarController = StatusBarController()
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        statusBarController = StatusBarController(login: Self.isLoginLaunch(event))
+    }
+
+    static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+            || event.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        statusBarController?.showReopenTip()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
