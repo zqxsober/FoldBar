@@ -1,10 +1,10 @@
 <p align="center">
-  <a href="FoldBar.png"><img src="FoldBar/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="112" height="112" alt="FoldBar"></a>
+  <a href="FoldBar.png"><img src="docs/foldbar-icon.png" width="112" height="112" alt="FoldBar"></a>
 </p>
 <h1 align="center">FoldBar</h1>
 <p align="center">一键收起 macOS 菜单栏里不常用的图标，想用时再展开。</p>
 <p align="center">macOS 27　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
-<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.5">下载 v1.0.5 · Apple 芯片与 Intel 通用版</a></p>
+<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.6">下载 v1.0.6 · Apple 芯片与 Intel 通用版</a></p>
 
 ## macOS 27.3 · 一键收起蓝色访问指示器
 
@@ -12,7 +12,7 @@
 
 ![macOS 27.3 操作示意。蓝色指示器显示数字 3，展开列表中是微信输入法、ChatGPT 和 ChatGPT Computer Use 的示例访问记录。点击 FoldBar 双箭头后，指示器随左侧图标收起，再次点击后恢复。](docs/foldbar-macos-27-3.gif)
 
-v1.0.5 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，首次使用时请按提示授权。当指示器在箭头左侧时，单击 `>>` 可将它和左侧图标一起收起，单击 `<<` 再展开查看。
+v1.0.6 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，首次使用时请按提示授权。当指示器在箭头左侧时，单击 `>>` 可将它和左侧图标一起收起，单击 `<<` 再展开查看。
 
 **收起图标不会撤销权限，也不会停止应用访问。** 上图中的访问记录为演示数据，实际显示取决于系统版本和菜单栏布局。
 
