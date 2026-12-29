@@ -37,6 +37,151 @@ final class AppInstanceTests: XCTestCase {
         XCTAssertEqual(LaunchTip.Kind.startup(login: false, needsGuide: false, recovered: false), .started)
         XCTAssertEqual(LaunchTip.Kind.guide.duration, 8)
         XCTAssertEqual(LaunchTip.Kind.reopened.duration, 3)
+        XCTAssertTrue(AppDelegate.shouldSuppressActivation(isMainInstance: true, allowed: false))
+        XCTAssertFalse(AppDelegate.shouldSuppressActivation(isMainInstance: true, allowed: true))
+        XCTAssertFalse(AppDelegate.shouldSuppressActivation(isMainInstance: false, allowed: false))
+        XCTAssertFalse(AppActivation.isAllowed)
+        AppActivation.withAllowed {
+            XCTAssertTrue(AppActivation.isAllowed)
+        }
+        XCTAssertFalse(AppActivation.isAllowed)
+    }
+
+    func testLaunchTipChildDisplaysAndDismissesCleanly() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let barHeight = max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
+        let anchor = CGRect(x: screen.frame.midX, y: screen.frame.maxY - barHeight, width: 24, height: barHeight)
+        let tip = LaunchTip()
+        defer { tip.dismiss() }
+        var shown = 0
+        tip.show(.reopened, anchorRect: anchor, launch: { process in
+            // Launch the actual executable without injecting the XCTest host.
+            process.environment = ProcessInfo.processInfo.environment.filter {
+                !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("DYLD_")
+            }
+            try process.run()
+        }, onShown: {
+            shown += 1
+        })
+        for _ in 0..<150 where !tip.isChildReady {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(tip.isChildReady)
+        XCTAssertEqual(shown, 1)
+        tip.dismiss()
+        XCTAssertFalse(tip.isChildReady)
+    }
+
+    func testLaunchTipLaunchFailureEarlyExitAndTimeoutDoNotMarkShown() async throws {
+        let anchor = CGRect(x: 400, y: 800, width: 24, height: 24)
+        let tip = LaunchTip()
+        var shown = 0
+
+        tip.show(.guide, anchorRect: anchor, launch: { _ in
+            throw CocoaError(.executableNotLoadable)
+        }, onShown: { shown += 1 })
+        XCTAssertFalse(tip.isChildReady)
+        XCTAssertEqual(shown, 0)
+
+        for earlyExit in [true, false] {
+            tip.show(.guide, anchorRect: anchor, timeoutSeconds: earlyExit ? 5 : 0.1, launch: { child in
+                child.executableURL = URL(fileURLWithPath: earlyExit ? "/usr/bin/false" : "/bin/sleep")
+                child.arguments = earlyExit ? [] : ["5"]
+                try child.run()
+            }, onShown: { shown += 1 })
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertFalse(tip.isChildReady)
+            XCTAssertEqual(shown, 0)
+            tip.dismiss()
+        }
+    }
+
+    func testAccessPromptChildDisplaysAndDismissesOnParentClose() async throws {
+        let prompt = AccessPrompt()
+        defer { prompt.dismiss() }
+        var spawned: Process?
+        var requests = 0
+        prompt.show(launch: .existing, fallback: false, launchProcess: { process in
+            process.environment = ProcessInfo.processInfo.environment.filter {
+                !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("DYLD_")
+            }
+            spawned = process
+            try process.run()
+        }, fallbackPresenter: { _, _ in
+            XCTFail("Child access prompt should not fall back when launch succeeds")
+            return false
+        }, onRequestAccess: {
+            requests += 1
+        })
+        for _ in 0..<150 where !prompt.isChildReady {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(prompt.isChildReady)
+        XCTAssertTrue(prompt.isOpen)
+        // Give runModal() a brief moment to enter the modal panel loop before EOF dismissal.
+        try await Task.sleep(for: .milliseconds(100))
+        prompt.dismiss()
+        XCTAssertFalse(prompt.isOpen)
+        for _ in 0..<100 where spawned?.isRunning == true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(spawned?.isRunning, false)
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testAccessPromptActionAndFallbacks() async throws {
+        XCTAssertEqual(AccessPrompt.alertCopy(launch: .first, fallback: false).title, "FoldBar 已在菜单栏运行")
+        XCTAssertEqual(AccessPrompt.alertCopy(launch: .upgrade, fallback: false).title, "FoldBar 已更新，请重新授权")
+        XCTAssertEqual(AccessPrompt.alertCopy(launch: .existing, fallback: true).title, "请手动打开系统设置")
+
+        let prompt = AccessPrompt()
+        var requests = 0
+        prompt.show(launch: .existing, fallback: false, launchProcess: { child in
+            child.executableURL = URL(fileURLWithPath: "/usr/bin/printf")
+            child.arguments = ["ready\\nrequestAccess\\n"]
+            try child.run()
+        }, fallbackPresenter: { _, _ in
+            XCTFail("Ready child must not trigger fallback")
+            return false
+        }, onRequestAccess: {
+            requests += 1
+        })
+        for _ in 0..<100 where requests == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(requests, 1)
+        XCTAssertFalse(prompt.isOpen)
+
+        var fallbacks = 0
+        prompt.show(launch: .first, fallback: false, launchProcess: { _ in
+            throw CocoaError(.executableNotLoadable)
+        }, fallbackPresenter: { launch, fallback in
+            XCTAssertEqual(launch, .first)
+            XCTAssertFalse(fallback)
+            fallbacks += 1
+            return true
+        }, onRequestAccess: {
+            requests += 1
+        })
+        XCTAssertEqual(fallbacks, 1)
+        XCTAssertEqual(requests, 2)
+
+        for earlyExit in [true, false] {
+            let expectedFallbacks = fallbacks + 1
+            prompt.show(launch: .upgrade, fallback: false, timeoutSeconds: earlyExit ? 5 : 0.1, launchProcess: { child in
+                child.executableURL = URL(fileURLWithPath: earlyExit ? "/usr/bin/false" : "/bin/sleep")
+                child.arguments = earlyExit ? [] : ["5"]
+                try child.run()
+            }, fallbackPresenter: { _, _ in
+                fallbacks += 1
+                return false
+            })
+            for _ in 0..<100 where fallbacks < expectedFallbacks {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(fallbacks, expectedFallbacks)
+            prompt.dismiss()
+        }
     }
 
     func testOnlyOneInstanceCanOwnStatusItemsUntilExit() throws {

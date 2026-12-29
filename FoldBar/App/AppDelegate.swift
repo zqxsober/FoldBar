@@ -1,9 +1,37 @@
 import AppKit
 
+// Explicit gate for the few windows that legitimately require foreground activation
+// (alerts and in-process fallback settings), so reopening FoldBar never steals focus.
+@MainActor
+enum AppActivation {
+    private static var activeRequests = 0
+
+    static var isAllowed: Bool {
+        activeRequests > 0 || NSApp.modalWindow != nil
+    }
+
+    static func begin() {
+        activeRequests += 1
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        NSApp.activate()
+    }
+
+    static func end() {
+        activeRequests = max(0, activeRequests - 1)
+    }
+
+    static func withAllowed<T>(_ body: () -> T) -> T {
+        begin()
+        defer { end() }
+        return body()
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var settingsPanel: SettingsPanelController?
+    private var launchTipPresenter: LaunchTip.Presenter?
     private var instanceLock: FileHandle?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -17,6 +45,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSLog("FoldBar: could not load settings: %@", error.localizedDescription)
                 NSApp.terminate(nil)
             }
+            return
+        }
+        if LaunchTip.isTipProcess {
+            do {
+                launchTipPresenter = try LaunchTip.showChildTip()
+            } catch {
+                NSLog("FoldBar: could not show launch tip: %@", error.localizedDescription)
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if AccessPrompt.isPromptProcess {
+            do {
+                try AccessPrompt.runChildPrompt()
+            } catch {
+                NSLog("FoldBar: could not show access prompt: %@", error.localizedDescription)
+            }
+            NSApp.terminate(nil)
             return
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("com.foldbar.app.lock")
@@ -35,7 +81,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || event.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
     }
 
+    static func shouldSuppressActivation(isMainInstance: Bool, allowed: Bool) -> Bool {
+        isMainInstance && !allowed
+    }
+
+    private func relinquishActivationIfNeeded() {
+        guard Self.shouldSuppressActivation(isMainInstance: statusBarController != nil,
+                                            allowed: AppActivation.isAllowed) else { return }
+        if !NSApp.isHidden { NSApp.hide(nil) }
+    }
+
+    func applicationWillBecomeActive(_ notification: Notification) {
+        relinquishActivationIfNeeded()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        relinquishActivationIfNeeded()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        guard statusBarController != nil, NSApp.isHidden else { return }
+        NSApp.unhideWithoutActivation()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        relinquishActivationIfNeeded()
         statusBarController?.showReopenTip()
         return false
     }

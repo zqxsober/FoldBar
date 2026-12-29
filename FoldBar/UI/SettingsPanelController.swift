@@ -7,6 +7,7 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
     private var hostingView: NSView?
     private var scrollView: NSScrollView?
     private var onClose: (() -> Void)?
+    private var holdsActivation = false
 
     init(
         anchorRect: CGRect,
@@ -80,7 +81,12 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         if let hostingView {
             fitPanel(to: hostingView.fittingSize)
         }
-        NSApp.activate()
+        if !holdsActivation {
+            holdsActivation = true
+            AppActivation.begin()
+        } else {
+            NSApp.activate()
+        }
         makeKeyAndOrderFront(nil)
     }
 
@@ -100,6 +106,10 @@ final class SettingsPanelController: NSPanel, NSWindowDelegate {
         contentView = nil
         scrollView = nil
         hostingView = nil
+        if holdsActivation {
+            holdsActivation = false
+            AppActivation.end()
+        }
         onClose()
     }
 

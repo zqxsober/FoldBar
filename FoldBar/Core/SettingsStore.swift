@@ -41,7 +41,7 @@ final class SettingsStore {
         set { defaults.set(newValue.rawValue, forKey: Key.arrowStyle) }
     }
 
-    enum Launch { case first, upgrade, existing }
+    enum Launch: String { case first, upgrade, existing }
 
     var needsGuide: Bool {
         get { defaults.bool(forKey: Key.needsGuide) }

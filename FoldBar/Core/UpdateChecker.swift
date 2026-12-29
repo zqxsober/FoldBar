@@ -37,7 +37,12 @@ struct GitHubRelease: Decodable, Sendable {
         let url = URL(string: "https://api.github.com/repos/zqxsober/FoldBar/releases/latest")!
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("FoldBar", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return try JSONDecoder().decode(Self.self, from: data)
     }
@@ -107,10 +112,10 @@ final class UpdateChecker {
                 if available {
                     await offer(release, current: current)
                 } else if manual {
-                    alert("已是最新版本", "当前版本为 FoldBar v\(current)。").runModal()
+                    _ = runAlert(alert("已是最新版本", "当前版本为 FoldBar v\(current)。"), activate: true)
                 }
             } catch {
-                if manual { alert("检查更新失败", "暂时无法获取 GitHub 发布信息，请稍后重试。").runModal() }
+                if manual { _ = runAlert(alert("检查更新失败", "暂时无法获取 GitHub 发布信息，请稍后重试。"), activate: true) }
             }
         }
     }
@@ -119,8 +124,14 @@ final class UpdateChecker {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
-        if manual { NSApp.activate() }
         return alert
+    }
+
+    private func runAlert(_ alert: NSAlert, activate: Bool) -> NSApplication.ModalResponse {
+        if activate {
+            return AppActivation.withAllowed { alert.runModal() }
+        }
+        return alert.runModal()
     }
 
     private func offer(_ release: GitHubRelease, current: String) async {
@@ -128,7 +139,7 @@ final class UpdateChecker {
         prompt.addButton(withTitle: "下载安装包")
         prompt.addButton(withTitle: "稍后提醒").keyEquivalent = "\u{1b}"
         prompt.addButton(withTitle: "跳过此版本")
-        switch prompt.runModal() {
+        switch runAlert(prompt, activate: manual) {
         case .alertFirstButtonReturn:
             do {
                 let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
@@ -137,14 +148,14 @@ final class UpdateChecker {
                 let ready = alert("安装包已校验", "打开镜像后，请退出 FoldBar，将新版拖入「应用程序」。更新后可能需要重新授权原生隐藏。")
                 ready.addButton(withTitle: "打开安装包")
                 ready.addButton(withTitle: "稍后安装").keyEquivalent = "\u{1b}"
-                if ready.runModal() == .alertFirstButtonReturn, !NSWorkspace.shared.open(file) {
+                if runAlert(ready, activate: manual) == .alertFirstButtonReturn, !NSWorkspace.shared.open(file) {
                     NSWorkspace.shared.activateFileViewerSelecting([file])
                 }
             } catch {
                 let failure = alert("下载或校验失败", "当前版本未改动。你可以前往 GitHub 查看正式版安装包。")
                 failure.addButton(withTitle: "查看发布页")
                 failure.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-                if failure.runModal() == .alertFirstButtonReturn {
+                if runAlert(failure, activate: manual) == .alertFirstButtonReturn {
                     NSWorkspace.shared.open(URL(string: "https://github.com/zqxsober/FoldBar/releases/latest")!)
                 }
             }

@@ -53,6 +53,7 @@ final class StatusBarController: NSObject {
     private let accessRecovery = NativeAccessRecovery()
     private var toggleItem: NSStatusItem?
     private var panel: SettingsPanelSession?
+    private let accessPrompt = AccessPrompt()
     private let tip = LaunchTip()
     private let tipDelay = AutoCollapseScheduler()
     private var silentLogin: Bool
@@ -98,6 +99,7 @@ final class StatusBarController: NSObject {
         waitingForAccess = false
         nativeNotice = nil
         native = NativeVisibility()
+        accessPrompt.dismiss()
         panel?.closeAndRelease()
         updateArrow()
         scheduler.schedule(after: 0.4) { [weak self] in self?.transition(to: true, atLaunch: true) }
@@ -114,12 +116,12 @@ final class StatusBarController: NSObject {
     private func scheduleTip(_ kind: LaunchTip.Kind) {
         // Wait for initial menu bar layout and the first automatic collapse.
         tipDelay.schedule(after: kind == .reopened ? 0.1 : 0.85) { [weak self] in
-            guard let self, let button = self.toggleItem?.button, self.panel == nil else { return }
+            guard let self, let button = self.toggleItem?.button, self.panel == nil, !self.accessPrompt.isOpen else { return }
             let notice = self.waitingForAccess ? "等待授权 · 右键打开设置" :
                 (self.nativeNotice == nil ? nil : "右键打开设置查看详情")
             let display = notice == nil ? kind : (kind == .reopened ? kind : .started)
-            if self.tip.show(display, on: button, notice: notice), display == .guide {
-                self.settings.needsGuide = false
+            self.tip.show(display, on: button, notice: notice) { [weak self] in
+                if display == .guide { self?.settings.needsGuide = false }
             }
         }
     }
@@ -127,6 +129,7 @@ final class StatusBarController: NSObject {
     func releaseNativeHiding() {
         tipDelay.cancel()
         tip.dismiss()
+        accessPrompt.dismiss()
         accessRecovery.cancel()
         native?.expand()
     }
@@ -207,38 +210,16 @@ final class StatusBarController: NSObject {
 
     private func showAccessPrompt(launch: SettingsStore.Launch = .existing) {
         guard waitingForAccess, NativeVisibility.availabilityError() != nil else { return }
+        if accessPrompt.focusIfOpen() { return }
+        tipDelay.cancel()
+        tip.dismiss()
         panel?.closeAndRelease()
-        NSApp.activate()
-        let alert = NSAlert()
-        let guidance: String
-        let retry = "如果开关已打开但仍未生效，请移除旧记录，再添加 FoldBar。"
-        switch launch {
-        case .first:
-            alert.messageText = "FoldBar 已在菜单栏运行"
-            guidance = "在屏幕顶部找到 FoldBar 箭头，右键单击可打开设置。授权后，左键单击即可折叠或展开图标。"
-        case .upgrade:
-            alert.messageText = "FoldBar 已更新，请重新授权"
-            guidance = "折叠已暂停，重新授权后会自动恢复，无需重启。\(retry)"
-        case .existing:
-            alert.messageText = "授权后即可折叠菜单栏图标"
-            guidance = "授权后会自动启用折叠，无需重启。\(retry)"
-        }
-        alert.informativeText = """
-        \(guidance)
-
-        FoldBar 需要辅助功能权限来读取和调整图标位置。整机授权允许控制 Mac 和所有 App、访问所有数据。请仅向可信版本授权。
-
-        请在「隐私与安全 → \(NativeVisibility.accessPaneName)」中开启 FoldBar。若列表中没有 FoldBar，点「＋」，从「应用程序」中添加 FoldBar。
-        """
-        alert.addButton(withTitle: "前往授权")
-        alert.addButton(withTitle: "稍后处理").keyEquivalent = "\u{1b}"
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if !NativeVisibility.requestAccess() {
-            let fallback = NSAlert()
-            fallback.messageText = "请手动打开系统设置"
-            fallback.informativeText = alert.informativeText
-            fallback.runModal()
-        }
+        accessPrompt.show(launch: launch, fallback: false, onRequestAccess: { [weak self] in
+            guard let self else { return }
+            if !NativeVisibility.requestAccess() {
+                self.accessPrompt.show(launch: launch, fallback: true)
+            }
+        })
     }
 
     private func nativeCollapseMissed(atLaunch: Bool) {
@@ -408,6 +389,7 @@ final class StatusBarController: NSObject {
             panel.closeAndRelease()
             return
         }
+        accessPrompt.dismiss()
         guard let window = button.window else { return }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         startupRetry = nil
@@ -467,5 +449,240 @@ final class NativeAccessRecovery {
 
     func cancel() {
         scheduler.cancel()
+    }
+}
+
+// Host the authorization NSAlert in a short-lived child process so first-install and
+// upgrade prompts never leave ~10 MB of AppKit/CoreUI caches in the long-lived daemon.
+@MainActor
+final class AccessPrompt {
+    static let argument = "--foldbar-access-prompt"
+    private static let readyLine = "ready"
+    private static let requestAccessLine = "requestAccess"
+
+    static var isPromptProcess: Bool {
+        CommandLine.arguments.dropFirst().first == argument
+    }
+
+    private var session: Session?
+    var isOpen: Bool { session != nil }
+    var isChildReady: Bool { session?.isChildReady == true }
+
+    @discardableResult
+    func focusIfOpen() -> Bool {
+        guard let session else { return false }
+        session.focus()
+        return true
+    }
+
+    func show(
+        launch: SettingsStore.Launch,
+        fallback: Bool,
+        timeoutSeconds: Double = 3,
+        launchProcess: (Process) throws -> Void = { try $0.run() },
+        fallbackPresenter: (@MainActor (SettingsStore.Launch, Bool) -> Bool)? = nil,
+        onRequestAccess: (@MainActor () -> Void)? = nil
+    ) {
+        dismiss()
+        let next = Session(
+            launch: launch,
+            fallback: fallback,
+            fallbackPresenter: fallbackPresenter ?? { Self.presentLocal(launch: $0, fallback: $1) },
+            onRequestAccess: onRequestAccess
+        ) { [weak self] closed in
+            if self?.session === closed { self?.session = nil }
+        }
+        session = next
+        next.start(timeoutSeconds: timeoutSeconds, launchProcess: launchProcess)
+    }
+
+    func dismiss() {
+        let current = session
+        session = nil
+        current?.close()
+    }
+
+    static func alertCopy(launch: SettingsStore.Launch, fallback: Bool) -> (title: String, body: String) {
+        let title: String
+        let guidance: String
+        let retry = "如果开关已打开但仍未生效，请移除旧记录，再添加 FoldBar。"
+        switch launch {
+        case .first:
+            title = "FoldBar 已在菜单栏运行"
+            guidance = "在屏幕顶部找到 FoldBar 箭头，右键单击可打开设置。授权后，左键单击即可折叠或展开图标。"
+        case .upgrade:
+            title = "FoldBar 已更新，请重新授权"
+            guidance = "折叠已暂停，重新授权后会自动恢复，无需重启。\(retry)"
+        case .existing:
+            title = "授权后即可折叠菜单栏图标"
+            guidance = "授权后会自动启用折叠，无需重启。\(retry)"
+        }
+        let body = """
+        \(guidance)
+
+        FoldBar 需要辅助功能权限来读取和调整图标位置。整机授权允许控制 Mac 和所有 App、访问所有数据。请仅向可信版本授权。
+
+        请在「隐私与安全 → \(NativeVisibility.accessPaneName)」中开启 FoldBar。若列表中没有 FoldBar，点「＋」，从「应用程序」中添加 FoldBar。
+        """
+        return (fallback ? "请手动打开系统设置" : title, body)
+    }
+
+    private static func makeAlert(launch: SettingsStore.Launch, fallback: Bool) -> NSAlert {
+        let copy = alertCopy(launch: launch, fallback: fallback)
+        let alert = NSAlert()
+        alert.messageText = copy.title
+        alert.informativeText = copy.body
+        if !fallback {
+            alert.addButton(withTitle: "前往授权")
+            alert.addButton(withTitle: "稍后处理").keyEquivalent = "\u{1b}"
+        }
+        return alert
+    }
+
+    private static func presentLocal(launch: SettingsStore.Launch, fallback: Bool) -> Bool {
+        AppActivation.withAllowed {
+            makeAlert(launch: launch, fallback: fallback).runModal() == .alertFirstButtonReturn && !fallback
+        }
+    }
+
+    static func runChildPrompt() throws {
+        guard CommandLine.arguments.count == 4,
+              let launch = SettingsStore.Launch(rawValue: CommandLine.arguments[2]),
+              let parent = NSRunningApplication(processIdentifier: getppid())?.executableURL,
+              parent.resolvingSymlinksInPath() == Bundle.main.executableURL?.resolvingSymlinksInPath() else {
+            throw CocoaError(.executableNotLoadable)
+        }
+        let mode = CommandLine.arguments[3]
+        guard mode == "prompt" || mode == "fallback" else {
+            throw CocoaError(.executableNotLoadable)
+        }
+        let fallback = mode == "fallback"
+        // Close immediately if the parent dismisses the prompt (e.g. permission recovered) or exits.
+        FileHandle.standardInput.readabilityHandler = { input in
+            guard input.availableData.isEmpty else { return }
+            input.readabilityHandler = nil
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow != nil {
+                        NSApp.abortModal()
+                    } else {
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        NSApp.activate()
+        try FileHandle.standardOutput.write(contentsOf: Data((readyLine + "\n").utf8))
+        let response = makeAlert(launch: launch, fallback: fallback).runModal()
+        FileHandle.standardInput.readabilityHandler = nil
+        if !fallback && response == .alertFirstButtonReturn {
+            try? FileHandle.standardOutput.write(contentsOf: Data((requestAccessLine + "\n").utf8))
+        }
+    }
+
+    @MainActor
+    private final class Session {
+        private enum State { case starting, ready, local, closed }
+
+        private let process = Process()
+        private let lifetime = Pipe()
+        private let timeout = AutoCollapseScheduler()
+        private let launch: SettingsStore.Launch
+        private let fallback: Bool
+        private let fallbackPresenter: @MainActor (SettingsStore.Launch, Bool) -> Bool
+        private var onRequestAccess: (@MainActor () -> Void)?
+        private let onClose: @MainActor (Session) -> Void
+        private var state = State.starting
+        var isChildReady: Bool { state == .ready }
+
+        init(
+            launch: SettingsStore.Launch,
+            fallback: Bool,
+            fallbackPresenter: @escaping @MainActor (SettingsStore.Launch, Bool) -> Bool,
+            onRequestAccess: (@MainActor () -> Void)?,
+            onClose: @escaping @MainActor (Session) -> Void
+        ) {
+            self.launch = launch
+            self.fallback = fallback
+            self.fallbackPresenter = fallbackPresenter
+            self.onRequestAccess = onRequestAccess
+            self.onClose = onClose
+        }
+
+        func start(timeoutSeconds: Double, launchProcess: (Process) throws -> Void) {
+            let events = Pipe()
+            process.executableURL = Bundle.main.executableURL?.resolvingSymlinksInPath()
+            process.arguments = [AccessPrompt.argument, launch.rawValue, fallback ? "fallback" : "prompt"]
+            process.standardInput = lifetime
+            process.standardOutput = events
+            do {
+                try launchProcess(process)
+            } catch {
+                showFallback(reason: error.localizedDescription)
+                return
+            }
+            timeout.schedule(after: timeoutSeconds) { [weak self] in
+                self?.showFallback(reason: "startup timed out")
+            }
+            let output = events.fileHandleForReading
+            Task { [weak self] in
+                defer { try? output.close() }
+                var requested = false
+                do {
+                    for try await line in output.bytes.lines {
+                        guard let self else { break }
+                        if line == AccessPrompt.readyLine, self.state == .starting {
+                            self.state = .ready
+                            self.timeout.cancel()
+                        } else if line == AccessPrompt.requestAccessLine, self.state == .ready {
+                            requested = true
+                        }
+                    }
+                } catch {
+                    NSLog("FoldBar: access prompt connection failed: %@", error.localizedDescription)
+                }
+                guard let self else { return }
+                switch self.state {
+                case .starting:
+                    self.showFallback(reason: "child exited before showing access prompt")
+                case .ready:
+                    let action = requested ? self.onRequestAccess : nil
+                    self.close()
+                    action?()
+                case .local, .closed:
+                    break
+                }
+            }
+        }
+
+        func focus() {
+            guard state == .ready, process.isRunning else { return }
+            NSRunningApplication(processIdentifier: process.processIdentifier)?.activate()
+        }
+
+        private func showFallback(reason: String) {
+            guard state == .starting else { return }
+            state = .local
+            timeout.cancel()
+            try? lifetime.fileHandleForWriting.close()
+            if process.isRunning { process.terminate() }
+            NSLog("FoldBar: opening access prompt in process: %@", reason)
+            let action = onRequestAccess
+            let requested = fallbackPresenter(launch, fallback)
+            close()
+            if requested { action?() }
+        }
+
+        func close() {
+            guard state != .closed else { return }
+            let previous = state
+            state = .closed
+            onRequestAccess = nil
+            timeout.cancel()
+            if previous != .local { try? lifetime.fileHandleForWriting.close() }
+            if previous == .starting && process.isRunning { process.terminate() }
+            onClose(self)
+        }
     }
 }
