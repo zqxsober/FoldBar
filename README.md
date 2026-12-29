@@ -2,7 +2,7 @@
   <a href="FoldBar.png"><img src="docs/foldbar-icon.png" width="112" height="112" alt="FoldBar"></a>
 </p>
 <h1 align="center">FoldBar</h1>
-<p align="center">一键收起 macOS 菜单栏里不常用的图标，想用时再展开。</p>
+<p align="center">一键收起 macOS 菜单栏里不常用的图标，想用时再展开。macOS 27.3 新增的蓝色访问指示器也可以隐藏！！！</p>
 <p align="center">macOS 27　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
 <p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.8">下载 v1.0.8 · Apple 芯片与 Intel 通用版</a></p>
 
