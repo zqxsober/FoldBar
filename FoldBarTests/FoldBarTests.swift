@@ -21,6 +21,169 @@ final class UpdateCheckerTests: XCTestCase {
             XCTAssertThrowsError(try GitHubRelease.version(tag))
         }
     }
+
+    func testDownloadProgressFormattingAndClamping() {
+        let connecting = DownloadProgress(received: 0, expected: 2_800_000, verifying: false)
+        XCTAssertEqual(connecting.summary, "正在连接 GitHub…")
+        XCTAssertEqual(connecting.percentText, "")
+
+        let halfway = DownloadProgress(received: 1_400_000, expected: 2_800_000, verifying: false)
+        XCTAssertEqual(halfway.fraction, 0.5)
+        XCTAssertEqual(halfway.percentText, "50%")
+        XCTAssertTrue(halfway.summary.hasPrefix("已下载 "))
+
+        let clamped = DownloadProgress(received: 3_000_000, expected: 2_800_000, verifying: false)
+        XCTAssertEqual(clamped.fraction, 1.0)
+        XCTAssertEqual(clamped.percentText, "100%")
+
+        let unknownTotal = DownloadProgress(received: 512_000, expected: nil, verifying: false)
+        XCTAssertNil(unknownTotal.fraction)
+        XCTAssertEqual(unknownTotal.percentText, "")
+        XCTAssertTrue(unknownTotal.summary.hasPrefix("已下载 "))
+
+        let verifying = DownloadProgress(received: 2_800_000, expected: 2_800_000, verifying: true)
+        XCTAssertEqual(verifying.percentText, "100%")
+        XCTAssertEqual(verifying.summary, "正在校验安装包完整性…")
+    }
+
+    @MainActor
+    func testUpdateProgressPanelTransitionsAndActions() {
+        var opened: URL?
+        var closed = 0
+        let file = URL(fileURLWithPath: "/tmp/FoldBar-1.0.9-universal.dmg")
+        let panel = UpdateProgressPanel(
+            tagName: "v1.0.9",
+            onCancel: { XCTFail("Ready panel must not invoke cancel") },
+            onOpenFile: { opened = $0 },
+            onOpenReleasePage: { XCTFail("Ready panel must not open release page") },
+            onClose: { closed += 1 }
+        )
+        panel.show()
+        XCTAssertTrue(AppActivation.isAllowed)
+        if #available(macOS 26.0, *) {
+            XCTAssertTrue(panel.contentView is NSGlassEffectView)
+        } else {
+            XCTAssertTrue(panel.contentView is NSVisualEffectView)
+        }
+        XCTAssertEqual(panel.catProgress.mode, .connecting)
+
+        panel.update(DownloadProgress(received: 1_400_000, expected: 2_800_000, verifying: false))
+        XCTAssertEqual(panel.catProgress.mode, .downloading(0.5))
+
+        panel.update(DownloadProgress(received: 2_800_000, expected: 2_800_000, verifying: true))
+        XCTAssertEqual(panel.catProgress.mode, .verifying)
+
+        panel.markReady(file: file)
+        XCTAssertEqual(panel.catProgress.mode, .ready)
+        panel.primaryClicked()
+        XCTAssertEqual(opened, file)
+        XCTAssertEqual(closed, 1)
+        XCTAssertNil(panel.contentView)
+        XCTAssertFalse(AppActivation.isAllowed)
+
+        var cancels = 0
+        let cancelling = UpdateProgressPanel(
+            tagName: "v1.0.9",
+            onCancel: { cancels += 1 },
+            onClose: {}
+        )
+        cancelling.show()
+        cancelling.cancelOperation(nil)
+        cancelling.cancelOperation(nil)
+        XCTAssertEqual(cancels, 1)
+        XCTAssertFalse(AppActivation.isAllowed)
+
+        var openedPage = 0
+        let failed = UpdateProgressPanel(
+            tagName: "v1.0.9",
+            onCancel: {},
+            onOpenReleasePage: { openedPage += 1 },
+            onClose: {}
+        )
+        failed.show()
+        failed.markFailed()
+        XCTAssertEqual(failed.catProgress.mode, .failed)
+        failed.primaryClicked()
+        XCTAssertEqual(openedPage, 1)
+        XCTAssertFalse(AppActivation.isAllowed)
+    }
+
+    @MainActor
+    func testUpdateProgressSessionChildDisplaysAndClosesOnParentDismiss() async throws {
+        let release = GitHubRelease(
+            tagName: "v1.0.9",
+            draft: false,
+            prerelease: false,
+            assets: [.init(name: "FoldBar-1.0.9-universal.dmg",
+                           digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                           size: 2_847_918)]
+        )
+        var closed = 0
+        let session = UpdateProgressSession(release: release) { closed += 1 }
+        defer { session.close() }
+        var spawned: Process?
+        session.start(launchProcess: { process in
+            process.environment = ProcessInfo.processInfo.environment.filter {
+                !$0.key.hasPrefix("XCTest") && !$0.key.hasPrefix("DYLD_")
+            }
+            spawned = process
+            try process.run()
+        }, fallbackStarter: { _, _ in
+            XCTFail("Child update window should not fall back when launch succeeds")
+            return (UpdateProgressPanel(tagName: "v1.0.9", onCancel: {}, onClose: {}), Task {})
+        })
+        for _ in 0..<150 where !session.isChildReady {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.isChildReady)
+        XCTAssertNil(session.localPanel)
+        session.close()
+        XCTAssertEqual(closed, 1)
+        for _ in 0..<100 where spawned?.isRunning == true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(spawned?.isRunning, false)
+    }
+
+    @MainActor
+    func testUpdateProgressSessionFallsBackOnFailureEarlyExitAndTimeout() async throws {
+        let release = GitHubRelease(
+            tagName: "v1.0.9",
+            draft: false,
+            prerelease: false,
+            assets: [.init(name: "FoldBar-1.0.9-universal.dmg",
+                           digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                           size: 1024)]
+        )
+        var fallbacks = 0
+        let makeFallback: @MainActor (GitHubRelease, @escaping @MainActor () -> Void) -> (UpdateProgressPanel, Task<Void, Never>) = { rel, done in
+            fallbacks += 1
+            let panel = UpdateProgressPanel(tagName: rel.tagName, onCancel: {}, onClose: done)
+            panel.show()
+            return (panel, Task {})
+        }
+
+        let errSession = UpdateProgressSession(release: release) {}
+        errSession.start(launchProcess: { _ in throw CocoaError(.executableNotLoadable) }, fallbackStarter: makeFallback)
+        XCTAssertEqual(fallbacks, 1)
+        XCTAssertNotNil(errSession.localPanel)
+        errSession.close()
+
+        for earlyExit in [true, false] {
+            let expected = fallbacks + 1
+            let session = UpdateProgressSession(release: release) {}
+            session.start(timeoutSeconds: earlyExit ? 5 : 0.1, launchProcess: { child in
+                child.executableURL = URL(fileURLWithPath: earlyExit ? "/usr/bin/false" : "/bin/sleep")
+                child.arguments = earlyExit ? [] : ["5"]
+                try child.run()
+            }, fallbackStarter: makeFallback)
+            for _ in 0..<100 where fallbacks < expected {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(fallbacks, expected)
+            session.close()
+        }
+    }
 }
 
 @MainActor
