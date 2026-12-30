@@ -188,7 +188,7 @@ struct SettingsView: View {
 
     private var header: some View {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return HStack(spacing: 10) {
+        return HStack(spacing: 4) {
             HStack(spacing: 7) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
@@ -209,29 +209,9 @@ struct SettingsView: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(Text(verbatim: version ?? ""))
             if showsVersion, let version {
-                HStack(spacing: 5) {
-                    Image(systemName: "pawprint.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Color(red: 1, green: 0.8, blue: 0.16))
-                        .rotationEffect(.degrees(-15))
-                    Text(verbatim: "v\(version)")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.white)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background {
-                    RoundedRectangle(cornerRadius: 6)
-                        .overlay(alignment: .leading) {
-                            Rectangle().frame(width: 6, height: 6)
-                                .rotationEffect(.degrees(45)).offset(x: -2)
-                        }
-                        .foregroundStyle(Color.black)
-                        .compositingGroup()
-                        .opacity(0.82)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.65, anchor: .leading)))
-                .accessibilityHidden(true)
+                VersionBubble(text: "v\(version)")
+                    .transition(.opacity.combined(with: .scale(scale: 0.65, anchor: .leading)))
+                    .accessibilityHidden(true)
             }
             Spacer(minLength: 0)
         }
@@ -244,5 +224,34 @@ struct SettingsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+struct VersionBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "pawprint.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(Color(red: 1, green: 0.8, blue: 0.16))
+                .rotationEffect(.degrees(-15))
+            Text(verbatim: text)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .overlay(alignment: .leading) {
+                    Rectangle().frame(width: 6, height: 6)
+                        .rotationEffect(.degrees(45)).offset(x: -2)
+                }
+                .foregroundStyle(Color.black)
+                .compositingGroup()
+                .opacity(0.82)
+        }
+        .padding(.leading, 6)
     }
 }

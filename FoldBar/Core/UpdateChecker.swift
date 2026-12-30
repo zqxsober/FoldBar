@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import SwiftUI
 
 struct DownloadProgress: Sendable, Equatable {
     let received: Int64
@@ -43,13 +44,39 @@ struct GitHubRelease: Decodable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case tagName = "tag_name"
-        case draft, prerelease, assets
+        case draft, prerelease, assets, body
     }
 
     let tagName: String
     let draft: Bool
     let prerelease: Bool
     let assets: [Asset]
+    var body: String?
+
+    var releasePage: URL {
+        URL(string: "https://github.com/zqxsober/FoldBar/releases/tag/")!.appendingPathComponent(tagName)
+    }
+
+    var releaseNotes: [String] {
+        let lines = (body ?? "").split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        // Older releases used a feature heading instead of a dedicated summary.
+        let summary = lines.firstIndex(of: "## 本次更新")
+        var notes: [String] = []
+        for line in lines.dropFirst(summary.map { $0 + 1 } ?? 0) {
+            if line.hasPrefix("#") {
+                if summary != nil || !notes.isEmpty || ["## 更新详情", "## 安装与升级", "## SHA-256"].contains(line) { break }
+                continue
+            }
+            guard line.hasPrefix("- ") || line.hasPrefix("* ") else { continue }
+            let title = line.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            guard !title.isEmpty else { continue }
+            notes.append(title)
+            if notes.count == 4 { break }
+        }
+        return notes
+    }
 
     static func version(_ value: String) throws -> [Int] {
         let parts = value.dropFirst(value.hasPrefix("v") ? 1 : 0).split(separator: ".", omittingEmptySubsequences: false)
@@ -281,15 +308,12 @@ final class CatProgressView: NSView {
     func setMode(_ newMode: Mode) {
         mode = newMode
         switch newMode {
-        case .checking:
+        case .checking, .available:
             displayedProgress = 0.5
             targetProgress = 0.5
             startAnimating()
-        case .available:
-            displayedProgress = 0.06
-            targetProgress = 0.06
-            startAnimating()
         case .connecting:
+            displayedProgress = 0.08
             targetProgress = 0.08
             startAnimating()
         case let .downloading(fraction):
@@ -338,7 +362,7 @@ final class CatProgressView: NSView {
         case .checking:
             displayedProgress = reduceMotion ? 0.5 : (0.5 + 0.36 * sin(phase * 0.24))
         case .available:
-            displayedProgress = 0.06
+            displayedProgress = 0.5
         case .connecting:
             displayedProgress = reduceMotion ? 0.10 : (0.10 + 0.045 * sin(phase * 0.45))
         case .downloading:
@@ -360,10 +384,6 @@ final class CatProgressView: NSView {
         let trackRect = NSRect(x: 0, y: bounds.height - trackHeight - 2, width: bounds.width, height: trackHeight)
         let radius = trackHeight / 2
 
-        let trackColor = isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.10)
-        trackColor.setFill()
-        NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).fill()
-
         let clamped = min(1, max(0, displayedProgress))
         let catScale: CGFloat = 1.02
         let minRunX = trackRect.minX + 14 * catScale
@@ -371,36 +391,19 @@ final class CatProgressView: NSView {
         let catX = minRunX + (maxRunX - minRunX) * clamped
 
         switch mode {
-        case .checking:
-            let pulseW: CGFloat = 88
-            let pulseX = trackRect.minX + (trackRect.width - pulseW) * clamped
-            let pulseRect = NSRect(x: pulseX, y: trackRect.minY, width: pulseW, height: trackHeight)
-            cg.saveGState()
-            NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).addClip()
-            NSGradient(colors: [
-                NSColor.systemBlue.withAlphaComponent(0),
-                NSColor.systemBlue.withAlphaComponent(0.85),
-                NSColor(srgbRed: 0.22, green: 0.72, blue: 1, alpha: 0.95),
-                NSColor.systemBlue.withAlphaComponent(0),
-            ])?.draw(in: pulseRect, angle: 0)
-            cg.restoreGState()
-        case .upToDate:
-            cg.saveGState()
-            NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).addClip()
-            NSGradient(colors: [
-                NSColor(srgbRed: 0.16, green: 0.72, blue: 0.42, alpha: 0.88),
-                NSColor(srgbRed: 0.20, green: 0.78, blue: 0.56, alpha: 0.92),
-            ])?.draw(in: trackRect, angle: 0)
-            cg.restoreGState()
-        default:
-            let fillWidth = max(trackHeight, min(trackRect.width, catX - trackRect.minX + 4))
+        case .checking, .available, .upToDate, .failed:
+            break
+        case .connecting, .downloading, .verifying, .ready:
+            let trackColor = isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.10)
+            trackColor.setFill()
+            NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).fill()
+
+            let fillWidth = clamped == 1 ? trackRect.width : max(trackHeight, catX - trackRect.minX + 4)
             let fillRect = NSRect(x: trackRect.minX, y: trackRect.minY, width: fillWidth, height: trackHeight)
             cg.saveGState()
             NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).addClip()
             let colors: [NSColor]
             switch mode {
-            case .failed:
-                colors = [NSColor.systemRed.withAlphaComponent(0.75), NSColor.systemOrange.withAlphaComponent(0.75)]
             case .ready:
                 colors = [NSColor(srgbRed: 0.04, green: 0.48, blue: 1, alpha: 1),
                           NSColor(srgbRed: 0.20, green: 0.76, blue: 0.98, alpha: 1)]
@@ -572,6 +575,34 @@ final class CatProgressView: NSView {
     }
 }
 
+private struct ReleaseNotesView: View {
+    let notes: [String]
+    let releasePage: URL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(notes.indices, id: \.self) { index in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("•").foregroundStyle(Color.accentColor)
+                    Text(verbatim: notes[index])
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(notes[index])
+                }
+            }
+            Link(destination: releasePage) {
+                Text("查看完整更新内容 ↗").foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.plain)
+            .tint(.blue)
+            .padding(.top, 3)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // Centered borderless Liquid Glass floating card unifying check, offer, download, verify, ready, and errors.
 @MainActor
 final class UpdateProgressPanel: NSPanel {
@@ -597,7 +628,8 @@ final class UpdateProgressPanel: NSPanel {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let percentLabel = NSTextField(labelWithString: "")
-    private let versionBadge = VersionBadgeView()
+    private let versionBadge = NSHostingView(rootView: VersionBubble(text: ""))
+    private var notesView: NSView?
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let guideLabel = NSTextField(labelWithString: "")
     private(set) var catProgress = CatProgressView(frame: .zero)
@@ -696,7 +728,6 @@ final class UpdateProgressPanel: NSPanel {
         percentLabel.frame = NSRect(x: 266, y: 19, width: 70, height: 18)
         view.addSubview(percentLabel)
 
-        versionBadge.frame = NSRect(x: 262, y: 18, width: 74, height: 20)
         versionBadge.isHidden = true
         view.addSubview(versionBadge)
 
@@ -765,6 +796,11 @@ final class UpdateProgressPanel: NSPanel {
 
     private func apply(phase newPhase: Phase) {
         phase = newPhase
+        notesView?.removeFromSuperview()
+        notesView = nil
+        catProgress.isHidden = false
+        var buttonY: CGFloat = 134
+        titleLabel.frame.size.width = 244
         percentLabel.isHidden = true
         versionBadge.isHidden = true
         guideLabel.isHidden = true
@@ -786,11 +822,26 @@ final class UpdateProgressPanel: NSPanel {
 
         case let .available(release, current):
             titleLabel.stringValue = "发现 FoldBar \(release.tagName)"
-            versionBadge.setText("当前 v\(current)")
+            versionBadge.rootView = VersionBubble(text: "当前 v\(current)")
+            let size = versionBadge.fittingSize
+            versionBadge.frame = NSRect(x: 336 - size.width, y: 28 - size.height / 2, width: size.width, height: size.height)
+            titleLabel.frame.size.width = versionBadge.frame.minX - titleLabel.frame.minX - 6
             versionBadge.isHidden = false
-            subtitleLabel.stringValue = "可继续使用当前版本，或立即下载新版安装包。"
             subtitleLabel.textColor = .secondaryLabelColor
-            catProgress.setMode(.available)
+            let notes = release.releaseNotes
+            if notes.isEmpty {
+                subtitleLabel.stringValue = "可继续使用当前版本，或立即下载新版安装包。"
+                catProgress.setMode(.available)
+            } else {
+                subtitleLabel.stringValue = "本次更新"
+                catProgress.stopAnimating()
+                catProgress.isHidden = true
+                let content = NSHostingView(rootView: ReleaseNotesView(notes: notes, releasePage: release.releasePage))
+                content.frame = NSRect(x: 20, y: 65, width: 316, height: 108)
+                catProgress.superview?.addSubview(content)
+                notesView = content
+                buttonY = content.frame.maxY + 16
+            }
             skipButton.isHidden = false
             primaryButton.isHidden = false
             primaryButton.setLabel("下载安装包")
@@ -870,6 +921,14 @@ final class UpdateProgressPanel: NSPanel {
             secondaryButton.setLabel("关闭")
             secondaryButton.frame = NSRect(x: 264, y: 134, width: 72, height: 28)
         }
+
+        let height = buttonY + 44
+        if frame.height != height {
+            setFrame(NSRect(x: frame.minX, y: frame.midY - height / 2, width: frame.width, height: height), display: true)
+        }
+        skipButton.frame.origin.y = buttonY
+        primaryButton.frame.origin.y = buttonY
+        secondaryButton.frame.origin.y = buttonY
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -892,9 +951,9 @@ final class UpdateProgressPanel: NSPanel {
         case .checkFailed:
             onRetryCheck?()
         case let .ready(_, file):
-            let openFile = onOpenFile
+            // Closing the panel terminates the update helper.
+            onOpenFile?(file)
             closeAndRelease()
-            openFile?(file)
         case .downloadFailed:
             let openPage = onOpenReleasePage
             closeAndRelease()
@@ -938,41 +997,6 @@ final class UpdateProgressPanel: NSPanel {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
-}
-
-private final class VersionBadgeView: NSView {
-    private let label = NSTextField(labelWithString: "")
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        label.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        label.textColor = .secondaryLabelColor
-        label.alignment = .center
-        addSubview(label)
-        updateStyle()
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func setText(_ text: String) {
-        label.stringValue = text
-        label.sizeToFit()
-        let targetW = max(62, ceil(label.frame.width) + 14)
-        frame = NSRect(x: 336 - targetW, y: frame.origin.y, width: targetW, height: frame.height)
-        label.frame = NSRect(x: 0, y: (bounds.height - label.frame.height) / 2, width: bounds.width, height: label.frame.height)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateStyle()
-    }
-
-    private func updateStyle() {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.cornerRadius = 10
-        layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.06)).cgColor
-    }
 }
 
 private final class PillButton: NSButton {
@@ -1099,7 +1123,8 @@ final class UpdateProgressSession {
                 return
             }
             arguments = [Self.argument, "offer", currentVersion, release.tagName, asset.digest,
-                         asset.size.map(String.init) ?? "0", String(activate)]
+                         asset.size.map(String.init) ?? "0", String(activate),
+                         release.releaseNotes.map { "- " + $0 }.joined(separator: "\n")]
         }
 
         let events = Pipe()
@@ -1320,7 +1345,7 @@ final class UpdateProgressSession {
             guard CommandLine.arguments.count == 4 else { throw CocoaError(.executableNotLoadable) }
             mode = .check(currentVersion: currentVersion)
         case "offer":
-            guard CommandLine.arguments.count == 8 else { throw CocoaError(.executableNotLoadable) }
+            guard CommandLine.arguments.count == 9 else { throw CocoaError(.executableNotLoadable) }
             let tagName = CommandLine.arguments[4]
             let digest = CommandLine.arguments[5]
             let rawSize = Int64(CommandLine.arguments[6]) ?? 0
@@ -1331,7 +1356,8 @@ final class UpdateProgressSession {
                 tagName: tagName,
                 draft: false,
                 prerelease: false,
-                assets: [.init(name: "FoldBar-\(version)-universal.dmg", digest: digest, size: rawSize > 0 ? rawSize : nil)]
+                assets: [.init(name: "FoldBar-\(version)-universal.dmg", digest: digest, size: rawSize > 0 ? rawSize : nil)],
+                body: CommandLine.arguments[8]
             )
             mode = .offer(release: release, currentVersion: currentVersion, activate: activate)
         default:
