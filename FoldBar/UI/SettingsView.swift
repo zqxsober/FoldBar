@@ -8,7 +8,9 @@ struct SettingsView: View {
     @State private var autoCollapseSeconds: Double
     @State private var arrowStyle: ArrowIconStyle
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var launchAtLogin: Bool
+    @State private var showsVersion = false
     @State private var errorMessage: String?
 
     init(content: SettingsPanelContent) {
@@ -47,7 +49,7 @@ struct SettingsView: View {
     private func card<Control: View>(_ title: LocalizedStringKey, @ViewBuilder control: () -> Control) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(title).font(.system(size: 13, weight: .medium))
-            control().frame(height: 24)
+            control().frame(width: 52, height: 24)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -86,10 +88,20 @@ struct SettingsView: View {
                     }
                 }
             } label: {
-                Text(autoCollapseEnabled ? "\(seconds) 秒" : "永不")
-                    .monospacedDigit()
+                HStack(spacing: 3) {
+                    Text(autoCollapseEnabled ? "\(seconds) 秒" : "永不")
+                        .font(.system(size: 11).monospacedDigit())
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
-            .frame(width: 75, alignment: .leading)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .background((scheme == .dark ? Color.white : Color.black).opacity(0.075),
+                        in: RoundedRectangle(cornerRadius: 6))
             .accessibilityLabel("自动折叠")
             .accessibilityValue(autoCollapseEnabled ? "\(seconds) 秒" : "永不")
         }
@@ -108,8 +120,6 @@ struct SettingsView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .controlSize(.regular)
-                    .fixedSize()
-                    .frame(width: 75, alignment: .leading)
                 }
             }
             Toggle(isOn: Binding(
@@ -147,49 +157,61 @@ struct SettingsView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 7) {
             Button(action: content.checkForUpdates) {
                 HStack(spacing: 7) {
                     Image(systemName: "arrow.clockwise")
                     Text(content.updateAvailable ? "查看新版本" : "检查更新")
                 }
                 .foregroundStyle(content.updateAvailable ? Color.accentColor : Color.primary)
-                .frame(maxWidth: .infinity, minHeight: 24)
+                .padding(.leading, 12)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            Divider().frame(height: 20)
             Button(action: content.quit) {
-                HStack {
-                    Text("退出")
-                    Spacer()
-                    Text(verbatim: "⌘Q").foregroundStyle(.secondary).accessibilityHidden(true)
+                HStack(spacing: 7) {
+                    Image(systemName: "power").accessibilityHidden(true)
+                    Text("退出应用")
                 }
-                .padding(.leading, 20)
                 .padding(.trailing, 12)
-                .frame(maxWidth: .infinity, minHeight: 24)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .trailing)
                 .contentShape(Rectangle())
             }
             .keyboardShortcut("q", modifiers: .command)
         }
-        .font(.system(size: 12))
+        .overlay {
+            HStack { Divider() }.frame(height: 20)
+        }
+        .font(.system(size: 13))
         .buttonStyle(.plain)
     }
 
     private var header: some View {
-        HStack(spacing: 7) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 23, height: 23)
-                .accessibilityHidden(true)
-            Text(verbatim: "FoldBar")
-                .font(.system(size: 14, weight: .semibold))
-            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                Text(verbatim: "v\(version)")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(.primary.opacity(0.08), in: Capsule())
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return HStack(spacing: 4) {
+            HStack(spacing: 7) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 23, height: 23)
+                    .rotationEffect(.degrees(showsVersion && !reduceMotion ? -9 : 0), anchor: .bottom)
+                    .offset(y: showsVersion && !reduceMotion ? -2 : 0)
+                    .accessibilityHidden(true)
+                Text(verbatim: "FoldBar")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                let animation: Animation = hovering ? .spring(duration: 0.34, bounce: 0.32) : .easeOut(duration: 0.16)
+                withAnimation(reduceMotion ? nil : animation) {
+                    showsVersion = hovering
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(Text(verbatim: version ?? ""))
+            if showsVersion, let version {
+                VersionBubble(text: "v\(version)")
+                    .transition(.opacity.combined(with: .scale(scale: 0.65, anchor: .leading)))
+                    .accessibilityHidden(true)
             }
             Spacer(minLength: 0)
         }
@@ -202,5 +224,34 @@ struct SettingsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+struct VersionBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "pawprint.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(Color(red: 1, green: 0.8, blue: 0.16))
+                .rotationEffect(.degrees(-15))
+            Text(verbatim: text)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .overlay(alignment: .leading) {
+                    Rectangle().frame(width: 6, height: 6)
+                        .rotationEffect(.degrees(45)).offset(x: -2)
+                }
+                .foregroundStyle(Color.black)
+                .compositingGroup()
+                .opacity(0.82)
+        }
+        .padding(.leading, 6)
     }
 }

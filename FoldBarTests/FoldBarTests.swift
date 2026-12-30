@@ -3,6 +3,21 @@ import XCTest
 @testable import FoldBar
 
 final class UpdateCheckerTests: XCTestCase {
+    func testReleaseNotesExcludeInstallationAndChecksum() throws {
+        let json = ###"{"tag_name":"v1.0.11","draft":false,"prerelease":false,"assets":[],"body":"## 变更\r\n- 优化折叠\n* 调整设置\n## 安装与升级\n安装步骤\n## SHA-256\n校验码"}"###
+        let release = try JSONDecoder().decode(GitHubRelease.self, from: Data(json.utf8))
+        XCTAssertEqual(release.releaseNotes, ["优化折叠", "调整设置"])
+    }
+
+    func testReleaseSummaryUsesOnlyFourHeadlinesAndExactTag() {
+        var release = GitHubRelease(tagName: "v1.0.11", draft: false, prerelease: false, assets: [])
+        release.body = "- 前言\n## 本次更新\n- 一\n- 二\n## 更新详情\n- 详细描述"
+        XCTAssertEqual(release.releaseNotes, ["一", "二"])
+        release.body = "## 本次更新\n- 一\n- 二\n- 三\n- 四\n- 五"
+        XCTAssertEqual(release.releaseNotes, ["一", "二", "三", "四"])
+        XCTAssertEqual(release.releasePage.absoluteString, "https://github.com/zqxsober/FoldBar/releases/tag/v1.0.11")
+    }
+
     func testNumericVersionsAndSkippedRelease() throws {
         let release = GitHubRelease(tagName: "v1.10.0", draft: false, prerelease: false, assets: [])
         XCTAssertTrue(try release.isUpdate(current: "1.9.9", skipped: nil))
@@ -71,7 +86,10 @@ final class UpdateCheckerTests: XCTestCase {
             onSkip: { _ in XCTFail("Unexpected skip") },
             onRetryCheck: { retried += 1 },
             onCancel: { XCTFail("Unexpected cancel") },
-            onOpenFile: { opened = $0 },
+            onOpenFile: {
+                XCTAssertEqual(closed, 0, "The update helper terminates on close")
+                opened = $0
+            },
             onOpenReleasePage: { XCTFail("Unexpected release page") },
             onClose: { closed += 1 }
         )
@@ -91,11 +109,24 @@ final class UpdateCheckerTests: XCTestCase {
 
         panel.transition(to: .available(release, current: "1.0.8"))
         XCTAssertEqual(panel.catProgress.mode, .available)
+        XCTAssertFalse(panel.catProgress.isHidden)
+        let compactHeight = panel.frame.height
+        var withNotes = release
+        withNotes.body = "## 本次更新\n- 优化折叠"
+        panel.transition(to: .available(withNotes, current: "1.0.8"))
+        let summaryHeight = panel.frame.height
+        withNotes.body = String(repeating: "- 新版功能说明\n", count: 40)
+        panel.transition(to: .available(withNotes, current: "1.0.8"))
+        XCTAssertTrue(panel.catProgress.isHidden)
+        XCTAssertGreaterThan(panel.frame.height, compactHeight)
+        XCTAssertEqual(panel.frame.height, summaryHeight)
         panel.primaryClicked()
-        XCTAssertEqual(started, release)
+        XCTAssertEqual(started, withNotes)
 
         panel.transition(to: .downloading(tagName: "v1.0.9", progress: DownloadProgress(received: 1_400_000, expected: 2_800_000, verifying: false)))
         XCTAssertEqual(panel.catProgress.mode, .downloading(0.5))
+        XCTAssertFalse(panel.catProgress.isHidden)
+        XCTAssertEqual(panel.frame.height, compactHeight)
 
         panel.transition(to: .downloading(tagName: "v1.0.9", progress: DownloadProgress(received: 2_800_000, expected: 2_800_000, verifying: true)))
         XCTAssertEqual(panel.catProgress.mode, .verifying)
@@ -156,7 +187,8 @@ final class UpdateCheckerTests: XCTestCase {
             prerelease: false,
             assets: [.init(name: "FoldBar-1.0.9-universal.dmg",
                            digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                           size: 2_847_918)]
+                           size: 2_847_918)],
+            body: "## 变更\n- 优化折叠"
         )
         for mode in [UpdateProgressSession.LaunchMode.check(currentVersion: "1.0.9"),
                      .offer(release: release, currentVersion: "1.0.8", activate: false)] {

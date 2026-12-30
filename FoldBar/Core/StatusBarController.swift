@@ -191,13 +191,13 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func transition(to collapsed: Bool, atLaunch: Bool = false) {
+    private func transition(to collapsed: Bool, atLaunch: Bool = false, fromClick: Bool = false) {
         startupRetry = nil
         guard let native else { return }
         stopTransition()
         scheduler.cancel()
         isCollapsed = collapsed
-        transitionNative(native, to: collapsed, atLaunch: atLaunch)
+        transitionNative(native, to: collapsed, atLaunch: atLaunch, fromClick: fromClick)
     }
 
     private func waitForNativeAccess() {
@@ -223,6 +223,7 @@ final class StatusBarController: NSObject {
     }
 
     private func nativeCollapseMissed(atLaunch: Bool) {
+        stopTransition()
         isCollapsed = false
         updateArrow()
         guard atLaunch, settings.autoCollapseEnabled, panel == nil else { return }
@@ -233,7 +234,7 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func transitionNative(_ engine: NativeVisibility, to collapsed: Bool, atLaunch: Bool) {
+    private func transitionNative(_ engine: NativeVisibility, to collapsed: Bool, atLaunch: Bool, fromClick: Bool) {
         nativeNotice = nil
         guard collapsed else {
             engine.showIcons { [weak self] in
@@ -245,17 +246,21 @@ final class StatusBarController: NSObject {
             finishNativeTransition()
             return
         }
-        guard let window = toggleItem?.button?.window, let screen = window.screen, !window.frame.isEmpty,
+        guard let button = toggleItem?.button, let window = button.window, let screen = window.screen, !window.frame.isEmpty,
               window.occlusionState.contains(.visible) else {
             nativeCollapseMissed(atLaunch: atLaunch)
             return
+        }
+        // Start visual feedback while AX scans. Only announce the new state after activation.
+        if fromClick {
+            animateArrow(button, on: screen, collapsed: true, completion: {})
         }
         engine.collapse(at: window.frame.midX, menuBar: NativeVisibility.menuBarFrame(for: screen),
                         checkOverflow: screen.safeAreaInsets.top > 0) { [weak self, weak engine] result in
             guard let self, let engine else { return }
             switch result {
             case .allow:
-                self.finishNativeTransition()
+                self.finishNativeTransition(arrowStarted: fromClick)
                 // If macOS also removed our arrow, immediately restore the unrestricted bar.
                 engine.afterLayoutSettles { [weak self] in
                     guard let self, self.toggleItem?.button?.window?.occlusionState.contains(.visible) != true else { return }
@@ -277,14 +282,17 @@ final class StatusBarController: NSObject {
         }
     }
 
-    private func finishNativeTransition() {
+    private func finishNativeTransition(arrowStarted: Bool = false) {
         guard let button = toggleItem?.button, let screen = button.window?.screen else {
+            stopTransition()
             native?.expand()
             isCollapsed = false
             updateArrow()
             return
         }
         button.toolTip = "左键折叠或展开，右键打开设置"
+        button.setAccessibilityValue(isCollapsed ? "已折叠" : "已展开")
+        guard !arrowStarted else { return }
         animateArrow(button, on: screen, collapsed: isCollapsed, completion: { [weak self] in
             self?.updateAutoCollapse()
         })
@@ -297,7 +305,6 @@ final class StatusBarController: NSObject {
         let style = settings.arrowStyle
         let start = collapseProgress
         let end: CGFloat = collapsed ? 1 : 0
-        button.setAccessibilityValue(collapsed ? "已折叠" : "已展开")
         let startTime = CACurrentMediaTime()
         let duration = 0.16 * max(0.35, abs(end - start))
         renderTransition = { [weak self] timestamp in
@@ -380,7 +387,7 @@ final class StatusBarController: NSObject {
                 startHiding()
                 return
             }
-            transition(to: !isCollapsed)
+            transition(to: !isCollapsed, fromClick: true)
         }
     }
 

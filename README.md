@@ -4,11 +4,11 @@
 <h1 align="center">FoldBar</h1>
 <p align="center">一键收起 macOS 菜单栏里不常用的图标，想用时再展开。macOS 27.3 新增的蓝色访问指示器也可以隐藏！！！</p>
 <p align="center">macOS 27　·　Swift 6　·　无第三方依赖　·　<a href="LICENSE">MIT</a></p>
-<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.10">下载 v1.0.10 · Apple 芯片与 Intel 通用版</a></p>
+<p align="center"><a href="https://github.com/zqxsober/FoldBar/releases/tag/v1.0.11">下载 v1.0.11 · Apple 芯片与 Intel 通用版</a></p>
 
 ![FoldBar 操作示意。单击箭头收起左侧图标及 macOS 27.3 蓝色访问指示器，再次单击展开，右侧常用图标保持原位。](docs/foldbar-demo.gif)
 
-FoldBar 常驻菜单栏，不显示 Dock 图标。v1.0.10 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，折叠前需完成系统授权；旧版用户请注意，从 v1.0.4 起已移除基础模式，macOS 15 和 26 用户请继续使用 [v1.0.3](https://github.com/zqxsober/FoldBar/releases/tag/v1.0.3)。
+FoldBar 常驻菜单栏，不显示 Dock 图标。v1.0.11 仅支持 macOS 27 的[原生隐藏](#macos-27-原生隐藏)，折叠前需完成系统授权；旧版用户请注意，从 v1.0.4 起已移除基础模式，macOS 15 和 26 用户请继续使用 [v1.0.3](https://github.com/zqxsober/FoldBar/releases/tag/v1.0.3)。
 
 **一键收起 macOS 27.3 蓝色访问指示器**　菜单栏里多了一个**蓝色图标和数字**？这是 macOS 27.3 的[系统访问指示器](https://www.macworld.com/article/3289705/apple-has-a-handy-new-menu-bar-icon-in-macos-27-3-heres-what-it-does.html)，点开可查看哪些应用正在或最近访问过键盘、鼠标或其他应用。当指示器在 FoldBar 箭头左侧时，单击 `>` 可将它和左侧图标一起收起，单击 `<` 再展开查看。**收起图标不会撤销权限，也不会停止应用访问。** 上图为操作示意，实际显示取决于系统版本和菜单栏布局。
 
